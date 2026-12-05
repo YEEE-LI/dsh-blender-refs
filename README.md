@@ -145,12 +145,15 @@ node scripts/preview-icons.mjs .tmp/icons-data.js .tmp/preview.html   # 生成�
 跑自检（只需 Node，不需要 Blender）：
 
 ```bash
-node tests/check-gestures.mjs   # 手势 → 下钻/选中
-node tests/check-icons.mjs      # 图标令牌 → 组件
-node tests/check-scopes.mjs     # 作用域解析 + 层内过滤 + 退格
-node tests/check-mentions.mjs   # 含 ) ] % 换行的名字的转义往返
-node tests/check-multi.mjs      # 一条消息多个引用 → 合并快照
+node tests/check-gestures.mjs    # 手势 → 下钻/选中，面包屑，清理
+node tests/check-icons.mjs       # 图标令牌 → 组件
+node tests/check-scopes.mjs      # 作用域解析 + 层内过滤 + 退格
+node tests/check-mentions.mjs    # 含 ) ] % 换行的名字的转义往返
+node tests/check-compositor.mjs  # 合成器两种形态（5.3 栈 / 5.0-5.2 单树）
+node tests/check-multi.mjs       # 多引用合并、24 条上限、并发上限
 ```
+
+每个脚本都有断言，失败会以非零码退出。
 
 改宿主 `index.js` 需要重载插件；改客户端 `client.js` 需要刷新页面。
 

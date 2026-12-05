@@ -31,23 +31,11 @@ const MENTION = /@\[([^\]\n]+)\]\(blender:([^)]+)\)/g
 const MARKER = '@@BLENDER_REFS@@'
 
 /**
- * Characters that would close a mention's delimiters, as percent escapes.
- * A Blender name may legitimately contain `)`, `]`, `%` or a newline, and those
- * cannot appear literally inside `@[label](blender:key)`.
- */
-const MENTION_ESCAPES = [
-  [/%/g, '%25'],
-  [/\\/g, '%5C'],
-  [/\[/g, '%5B'],
-  [/\]/g, '%5D'],
-  [/\(/g, '%28'],
-  [/\)/g, '%29'],
-  [/\n/g, '%0A'],
-]
-
-/**
- * Reverse {@link MENTION_ESCAPES}. `%25` is restored last so an escaped literal
- * percent cannot be mistaken for the start of another escape.
+ * Reverse the browser half's mention escaping. A Blender name may legitimately
+ * contain `)`, `]`, `%` or a newline, and those cannot appear literally inside
+ * `@[label](blender:key)`, so `client.js` percent-escapes them on the way out.
+ * `%25` is restored last so an escaped literal percent cannot be mistaken for
+ * the start of another escape.
  * @param text - escaped mention fragment.
  * @returns the original text.
  */
@@ -86,6 +74,9 @@ const SNAPSHOT_DEADLINE_MS = 20000
 
 /** References resolved per message; the rest report an explicit omission. */
 const MAX_REFERENCES = 24
+
+/** Snapshot reads in flight at once; Blender runs them one after another anyway. */
+const MAX_SNAPSHOT_CONCURRENCY = 4
 
 /** Cached listings kept before the oldest is dropped. */
 const MAX_CACHE_ENTRIES = 128
@@ -219,14 +210,29 @@ export function apply(ctx, config = {}) {
     if (kind === 'compositor') {
       const project = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
       const modern = project?.compositor?.modern === true
-      /* 5.3 stacks named compositors; older versions have exactly one tree, so
-         the level below 合成 is already the node list. */
-      if (name === '' && modern) return compositorEffectCandidates(project, rest.toLowerCase())
+      const effects = project?.compositor?.effects ?? []
+      /* Everything after `compositor/` is filter text unless it names a real
+         compositor (5.3+) — that is what lets the folder level be filtered at
+         all, since typing there never produces a trailing separator. */
+      const tail = raw.slice('compositor/'.length)
+      if (!modern) {
+        /* 5.0–5.2 and older: one tree, so the level below 合成 is the nodes. */
+        const data = await runCached(
+          'compositor:',
+          () => runPython(buildCompositorPython(''), undefined, LIST_DEADLINE_MS),
+        )
+        return compositorNodeCandidates(null, data, tail.toLowerCase())
+      }
+      if (name === '' || !effects.some(effect => effect.n === name)) {
+        return compositorEffectCandidates(project, tail.toLowerCase())
+      }
+      /* A known name without its separator is a backspace out of that effect. */
+      if (!raw.endsWith('/')) return compositorEffectCandidates(project, '')
       const data = await runCached(
         `compositor:${name}`,
         () => runPython(buildCompositorPython(name), undefined, LIST_DEADLINE_MS),
       )
-      return compositorNodeCandidates(name === '' ? null : name, data, rest.toLowerCase())
+      return compositorNodeCandidates(name, data, rest.toLowerCase())
     }
     if (kind === 'gn') {
       const pieces = rest.split('/')
@@ -268,8 +274,8 @@ export function apply(ctx, config = {}) {
         send(res, 200, {
           ok: true,
           server: serverName,
-          generation: 3,
-          features: ['tree', 'geonodes'],
+          generation: 4,
+          features: ['tree', 'geonodes', 'compositor'],
           mcp: connectionState(),
           blender: { port, reachable },
         })
@@ -307,7 +313,7 @@ export function apply(ctx, config = {}) {
           send(res, 400, { error: 'missing key' })
           return
         }
-        send(res, 200, await runPython(buildSnapshotPython(key)))
+        send(res, 200, await runPython(buildSnapshotPython(key), undefined, SNAPSHOT_DEADLINE_MS))
         return
       }
       send(res, 404, { error: 'not found' })
@@ -369,9 +375,9 @@ export function apply(ctx, config = {}) {
       }
       changed = true
       out.push({ ...message, content })
-      /* Resolve in parallel with one deadline each: a hung addon must not hold
-         the whole send, and N citations must not cost N round trips in series. */
-      const snapshots = await Promise.all(cited.map(async (item, index) => {
+      /* Bounded: one stdio connection and one Blender main thread serialise the
+         calls anyway, so firing every snapshot at once only stacks deadlines. */
+      const snapshots = await mapLimit(cited, MAX_SNAPSHOT_CONCURRENCY, async (item, index) => {
         if (index >= MAX_REFERENCES) {
           return { key: item.key, error: `超过每条消息 ${MAX_REFERENCES} 个引用的上限` }
         }
@@ -380,7 +386,7 @@ export function apply(ctx, config = {}) {
         } catch (error) {
           return { key: item.key, error: error instanceof Error ? error.message : String(error) }
         }
-      }))
+      })
       out.push(contextMessage(renderSnapshots(cited, snapshots)))
     }
     return changed ? out : messages
@@ -401,6 +407,28 @@ function send(res, status, body) {
     'content-length': Buffer.byteLength(text),
   })
   res.end(text)
+}
+
+/**
+ * Run a worker over items with bounded concurrency, preserving order.
+ * @param items - work items.
+ * @param limit - maximum workers in flight.
+ * @param worker - `(item, index) => Promise`.
+ * @returns one result per item, in input order.
+ */
+async function mapLimit(items, limit, worker) {
+  const results = new Array(items.length)
+  let next = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const index = next
+      next += 1
+      if (index >= items.length) return
+      results[index] = await worker(items[index], index)
+    }
+  })
+  await Promise.all(runners)
+  return results
 }
 
 /**
@@ -624,15 +652,27 @@ function resolveScope(raw) {
   if (kind === 'project' || kind === 'loose' || kind === 'materials') {
     return { kind, name: '', rest: raw.slice(kind.length + 1) }
   }
-  if (kind === 'compositor') {
-    /* `compositor/` is a real level (the effect list, or the legacy single
-       tree); only a name without its separator walks back up to it. */
-    if (name === '') return { kind, name: '', rest }
-    return rest === '' && !raw.endsWith('/') ? resolveScope('compositor/') : { kind, name, rest }
+  if (kind === 'gn') {
+    /* The path is `gn/<object>/<modifier>/<filter>`. Without the separator
+       after the modifier, no filter can follow — so that is a backspace, and
+       the modifier is not re-queried as if the user were typing one. */
+    const pieces = rest.split('/')
+    const modifier = pieces[0] ?? ''
+    const filter = pieces.slice(1).join('/')
+    const truncated = name === '' || modifier === '' || (filter === '' && !raw.endsWith('/'))
+    if (truncated) {
+      const parent = parentScope(kind, name)
+      return parent === undefined ? null : resolveScope(parent)
+    }
+    return { kind, name, rest }
   }
-  const modifierEmpty = kind === 'gn' && (rest.split('/')[0] ?? '') === ''
+  if (kind === 'compositor') {
+    /* Whether this names a compositor or filters the folder needs the scene, so
+       the route decides; keep the text intact here. */
+    return { kind, name, rest }
+  }
   const truncated = name === '' || (rest === '' && !raw.endsWith('/'))
-  if (truncated || modifierEmpty) {
+  if (truncated) {
     const parent = parentScope(kind, name)
     return parent === undefined ? null : resolveScope(parent)
   }
@@ -652,7 +692,6 @@ function resolveScope(raw) {
  */
 function parentScope(kind, encodedName) {
   if (kind === 'loose' || kind === 'materials') return 'project/'
-  if (kind === 'compositor') return encodedName.length > 0 ? 'compositor/' : 'project/'
   if (kind === 'object' || kind === 'collection' || kind === 'material') return 'project/'
   if (kind === 'gn') return encodedName.length > 0 ? `object/${encodedName}/` : 'project/'
   return undefined
@@ -855,6 +894,23 @@ function searchCandidates(data, query) {
         ref: `blender:material/${name}`,
         clipboard: `@blender/material/${name}`,
         drill: `material/${seg(name)}/`,
+      }),
+    })
+  }
+
+  for (const effect of data?.compositor?.effects ?? []) {
+    if (typeof effect.n !== 'string' || !matches(effect.n)) continue
+    found.push({
+      kind: '合成器',
+      candidate: row({
+        name: effect.n,
+        section: '合成器',
+        description: '合成器 · Tab 展开节点',
+        icon: 'file',
+        blenderIcon: 'node_compositing',
+        ref: `blender:compositor/${effect.n}`,
+        clipboard: `@blender/compositor/${effect.n}`,
+        drill: `compositor/${seg(effect.n)}/`,
       }),
     })
   }
