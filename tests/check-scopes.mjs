@@ -69,5 +69,26 @@ const collection = {
 eq('collection filter cu', labels(api.scopeCandidates('collection', 'Props', collection, 'cu')), ['Props', 'Cube'])
 eq('collection filter empty', labels(api.scopeCandidates('collection', 'Props', collection, '')).length, 4)
 
+console.log('\n=== node groups come first, named after the group ===')
+const tree = {
+  rows: [
+    { n: 'PBR', t: 'ShaderNodeBsdfPrincipled', g: null },
+    { n: 'Group', t: 'ShaderNodeGroup', g: '散布密度' },
+    { n: 'Group.001', t: 'ShaderNodeGroup', g: '散布密度' },
+    { n: 'TEX', t: 'ShaderNodeTexImage', g: null },
+  ],
+}
+const material = api.scopeCandidates('material', 'M', tree, '')
+eq('group rows first', labels(material).slice(0, 3), ['M', '散布密度（Group）', '散布密度（Group.001）'])
+eq('plain rows after', labels(material).slice(3), ['PBR', 'TEX'])
+eq('group row icon', material[1].blenderIcon, 'nodetree')
+eq('group row ref points at the instance', JSON.parse(material[1].value).ref, 'blender:node/material:M/Group')
+eq('unique group keeps its bare name',
+  labels(api.scopeCandidates('material', 'M', { rows: [{ n: 'Group', t: 'ShaderNodeGroup', g: '唯一组' }] }, ''))[1],
+  '唯一组')
+eq('single instance of a repeated group keeps the suffix',
+  labels(api.scopeCandidates('material', 'M', { rows: [{ n: 'G', t: 'ShaderNodeGroup', g: 'X' }, { n: 'H', t: 'ShaderNodeGroup', g: 'X' }] }, '')).slice(1),
+  ['X（G）', 'X（H）'])
+
 console.log(failures === 0 ? '\nall good' : `\n${failures} failure(s)`)
 if (failures > 0) process.exitCode = 1

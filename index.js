@@ -901,6 +901,55 @@ function materialFolderCandidates(data, filter) {
 }
 
 /**
+ * Build one node tree's candidates, split so the caller decides the order:
+ * node-group instances first (they are the reusable, named building blocks),
+ * then the remaining nodes.
+ *
+ * A group instance's own name (`Group`, `Group.001`) says nothing about what it
+ * does, so its row shows the group's name; the reference still points at the
+ * instance. Two instances of one group are told apart by the instance name.
+ * @param nodes - node rows from the scene listing.
+ * @param matches - filter predicate over a label.
+ * @param refFor - `(node) => { ref, clipboard }` for the owning tree.
+ * @returns `{ groups, plain }` candidate arrays.
+ */
+function nodeRows(nodes, matches, refFor) {
+  const list = nodes ?? []
+  const counts = new Map()
+  for (const node of list) {
+    if (typeof node.g === 'string') counts.set(node.g, (counts.get(node.g) ?? 0) + 1)
+  }
+  const groups = []
+  const plain = []
+  for (const node of list) {
+    const isGroup = typeof node.g === 'string' && node.g.length > 0
+    const label = isGroup && (counts.get(node.g) ?? 0) > 1 ? `${node.g}（${node.n}）` : (isGroup ? node.g : node.n)
+    if (!matches(label) && !matches(node.n)) continue
+    const target = refFor(node)
+    if (isGroup) {
+      groups.push(row({
+        name: label,
+        section: '节点组',
+        description: `节点组 · 实例 ${node.n}`,
+        icon: 'file',
+        blenderIcon: 'nodetree',
+        ref: target.ref,
+        clipboard: target.clipboard,
+      }))
+    } else {
+      plain.push(row({
+        name: node.n,
+        section: '节点',
+        description: `节点 · ${node.t} · 不可下钻，回车选中`,
+        ref: target.ref,
+        clipboard: target.clipboard,
+      }))
+    }
+  }
+  return { groups, plain }
+}
+
+/**
  * Map one drilled scope onto candidates.
  * @param kind - `object`, `collection`, or `material`.
  * @param name - the scoped name.
@@ -920,16 +969,11 @@ function scopeCandidates(kind, name, data, filter) {
       ref: `blender:material/${name}`,
       clipboard: `@blender/material/${name}`,
     }))
-    for (const node of data?.rows ?? []) {
-      if (!matches(node.n)) continue
-      rows.push(row({
-        name: node.n,
-        section: '节点',
-        description: `节点 · ${node.t} · 不可下钻，回车选中`,
-        ref: `blender:node/material:${name}/${node.n}`,
-        clipboard: `@blender/node/material:${name}/${node.n}`,
-      }))
-    }
+    const nodes = nodeRows(data?.rows, matches, node => ({
+      ref: `blender:node/material:${name}/${node.n}`,
+      clipboard: `@blender/node/material:${name}/${node.n}`,
+    }))
+    rows.push(...nodes.groups, ...nodes.plain)
     return rows
   }
   if (kind === 'object') {
@@ -1040,6 +1084,12 @@ function scopeCandidates(kind, name, data, filter) {
  */
 function gnCandidates(objectName, modifier, data, filter) {
   const matches = value => filter.length === 0 || String(value).toLowerCase().includes(filter)
+  const tree = data?.node_group ?? modifier
+  const nodes = nodeRows(data?.rows, matches, node => ({
+    ref: `blender:node/geonodes:${tree}/${node.n}`,
+    clipboard: `@blender/node/geonodes:${tree}/${node.n}`,
+  }))
+  /* Groups first, then the modifier's own inputs, then the plain nodes. */
   const rows = [selfRow({
     kind: 'geonodes',
     name: modifier,
@@ -1047,7 +1097,7 @@ function gnCandidates(objectName, modifier, data, filter) {
     icon: 'file',
     ref: `blender:geonodes/object:${objectName}/${modifier}`,
     clipboard: `@blender/geonodes/object:${objectName}/${modifier}`,
-  })]
+  }), ...nodes.groups]
   for (const input of data?.inputs ?? []) {
     if (!matches(input.n)) continue
     rows.push(row({
@@ -1058,16 +1108,7 @@ function gnCandidates(objectName, modifier, data, filter) {
       clipboard: `@blender/geonodes_input/object:${objectName}/${modifier}/${input.n}`,
     }))
   }
-  for (const node of data?.rows ?? []) {
-    if (!matches(node.n)) continue
-    rows.push(row({
-      name: node.n,
-      section: '节点',
-      description: `节点 · ${node.t} · 不可下钻，回车选中`,
-      ref: `blender:node/geonodes:${data?.node_group ?? modifier}/${node.n}`,
-      clipboard: `@blender/node/geonodes:${data?.node_group ?? modifier}/${node.n}`,
-    }))
-  }
+  rows.push(...nodes.plain)
   return rows
 }
 
@@ -1118,6 +1159,9 @@ function buildScopePython(kind, name) {
     `kind = ${JSON.stringify(kind)}`,
     `name = ${JSON.stringify(name)}`,
     'out = {"kind": kind, "name": name, "rows": [], "sub": [], "mats": [], "gn": [], "parent": None}',
+    'def node_row(n):',
+    '    tree = getattr(n, "node_tree", None)',
+    '    return {"n": n.name, "t": n.bl_idname, "g": tree.name if tree is not None else None}',
     'def obj_row(o):',
     '    return {',
     '        "n": o.name,',
@@ -1152,7 +1196,7 @@ function buildScopePython(kind, name) {
     '    elif m.node_tree is None:',
     '        out["error"] = "material has no node tree"',
     '    else:',
-    '        out["rows"] = [{"n": n.name, "t": n.bl_idname} for n in m.node_tree.nodes]',
+    '        out["rows"] = [node_row(n) for n in m.node_tree.nodes]',
     'else:',
     '    out["error"] = "unsupported scope kind: " + kind',
     `print(${JSON.stringify(MARKER)} + json.dumps(out, ensure_ascii=False))`,
@@ -1170,6 +1214,9 @@ function buildGnPython(objectName, modifier) {
     `object_name = ${JSON.stringify(objectName)}`,
     `modifier_name = ${JSON.stringify(modifier)}`,
     'out = {"kind": "gn", "object": object_name, "modifier": modifier_name, "rows": [], "inputs": [], "node_group": None}',
+    'def node_row(n):',
+    '    tree = getattr(n, "node_tree", None)',
+    '    return {"n": n.name, "t": n.bl_idname, "g": tree.name if tree is not None else None}',
     'o = bpy.data.objects.get(object_name)',
     'mod = None',
     'if o is not None:',
@@ -1182,7 +1229,7 @@ function buildGnPython(objectName, modifier) {
     '    ng = getattr(mod, "node_group", None)',
     '    out["node_group"] = ng.name if ng else None',
     '    if ng is not None:',
-    '        out["rows"] = [{"n": n.name, "t": n.bl_idname} for n in ng.nodes]',
+    '        out["rows"] = [node_row(n) for n in ng.nodes]',
     '        for item in ng.interface.items_tree:',
     '            if getattr(item, "item_type", None) == "SOCKET" and getattr(item, "in_out", None) == "INPUT":',
     '                out["inputs"].append({"n": item.name, "t": getattr(item, "socket_type", "")})',
@@ -1251,6 +1298,13 @@ function buildSnapshotPython(key) {
     '    else:',
     '        out["idname"] = node.bl_idname',
     '        out["label"] = node.label',
+    '        group_tree = getattr(node, "node_tree", None)',
+    '        if group_tree is not None:',
+    '            out["node_group"] = group_tree.name',
+    '            try:',
+    '                out["node_group_inputs"] = [item.name for item in group_tree.interface.items_tree if getattr(item, "item_type", None) == "SOCKET" and getattr(item, "in_out", None) == "INPUT"]',
+    '            except Exception:',
+    '                out["node_group_inputs"] = []',
     '        out["location"] = [round(v, 2) for v in node.location]',
     '        inputs = []',
     '        for socket in node.inputs:',

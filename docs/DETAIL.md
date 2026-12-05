@@ -93,11 +93,22 @@ not record the trail that led there.
 | 物体 | its material slots, geometry-nodes modifiers, parent, children | type, transform, parent/children, material slots, modifiers, vertex/polygon counts |
 | 材质 | its shader nodes | `use_nodes` and the node list |
 | 几何节点 | the node group's interface inputs and nodes | node group name, input names with current values, node list |
+| 节点组 | — | the instance's node tree, its interface inputs, and its sockets |
 | 节点 | — | node type, location, every input with its link origin, outputs |
 | 几何节点输入 | — | socket identifier, type and current value |
 
 A breadcrumb sits above the group; pick a crumb to walk back out. Typing after
 the trailing slash filters inside the open level.
+
+### Node groups
+
+Inside a material or geometry-nodes tree, node-group instances are listed first
+and labelled with the **group's name** (`散布密度`), not the instance name
+(`Group.001`) — the instance name says nothing about what the group does. The
+reference still points at that instance, so the snapshot describes the node in
+this tree. When one group is instantiated more than once, each row keeps the
+instance name in parentheses (`散布密度（Group.001）`) so they stay distinct.
+Filtering matches either the group name or the instance name.
 
 ## Icons
 
