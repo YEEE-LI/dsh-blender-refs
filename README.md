@@ -80,9 +80,9 @@ uvx mcp-for-blender install-addon
    └─ 材质            全部材质 → 节点
 ```
 
-**合成器按版本分两种形态**：Blender 5.3 起合成器变成可叠加的命名栈
-（`scene.compositor_effects`），所以多一层「合成器名字」；5.3 之前只有一个
-`scene.node_tree`，`合成` 点进去直接就是节点。
+**合成器按版本分三种形态**：5.3+ 是可叠加的命名栈（`scene.compositor_effects`），
+所以多一层「合成器名字」；5.0–5.2 是单个 `scene.compositing_node_group`；
+更早是 `scene.node_tree`。后两种点进去直接就是节点。
 
 ### 操作
 

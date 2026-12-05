@@ -155,12 +155,18 @@ geonodes_input/object:<object>/<modifier>/<input>
 
 ### Compositor versions
 
-Blender 5.3 replaced the single `scene.node_tree` with a stack of named
-compositor effects (like modifiers), so `合成` lists one row per effect and you
-drill through the effect's name — two compositors must be distinguishable.
-Older versions have exactly one tree, so `合成` opens straight onto its nodes and
-no name level appears. The plugin checks for `scene.compositor_effects`; the same
-menu code serves both shapes.
+The compositor moved twice, so the menu picks the first form that exists:
+
+| Blender | Where the compositor lives | Menu under 合成 |
+|---|---|---|
+| 5.3+ | `scene.compositor_effects` (a stack, like modifiers) | one row per effect, by name |
+| 5.0 – 5.2 | `scene.compositing_node_group` (one tree) | the node list |
+| older | `scene.node_tree` | the node list |
+
+On 5.3 the stack means several compositors can be layered, so the name level is
+what tells them apart; older versions have exactly one, so drilling goes
+straight to its nodes. All three resolve node references through
+`node/compositor:<tree>/<node>`.
 
 Node names are only unique inside their tree, so a node reference always
 carries the tree it belongs to.
