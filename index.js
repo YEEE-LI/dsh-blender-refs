@@ -63,7 +63,7 @@ function unescapeMention(text) {
 }
 
 /** A drilled scope: `<kind>/<name>/<rest>`. `project/` carries an empty name. */
-const SCOPE = /^(project|loose|materials|object|collection|material|gn)\/([^/]*)\/?(.*)$/
+const SCOPE = /^(project|loose|materials|compositor|object|collection|material|gn)\/([^/]*)\/?(.*)$/
 
 /** Milliseconds a listing stays warm; the menu re-queries per keystroke. */
 const CACHE_TTL_MS = 500
@@ -215,6 +215,18 @@ export function apply(ctx, config = {}) {
     if (kind === 'materials') {
       const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
       return materialFolderCandidates(data, rest.toLowerCase())
+    }
+    if (kind === 'compositor') {
+      const project = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
+      const modern = project?.compositor?.modern === true
+      /* 5.3 stacks named compositors; older versions have exactly one tree, so
+         the level below 合成 is already the node list. */
+      if (name === '' && modern) return compositorEffectCandidates(project, rest.toLowerCase())
+      const data = await runCached(
+        `compositor:${name}`,
+        () => runPython(buildCompositorPython(name), undefined, LIST_DEADLINE_MS),
+      )
+      return compositorNodeCandidates(name === '' ? null : name, data, rest.toLowerCase())
     }
     if (kind === 'gn') {
       const pieces = rest.split('/')
@@ -499,6 +511,8 @@ function iconForRef(ref) {
   if (ref.startsWith('blender:project/')) return 'scene'
   if (ref.startsWith('blender:collection/')) return 'outliner_collection'
   if (ref.startsWith('blender:material/')) return 'material'
+  if (ref === 'blender:compositor' || ref.startsWith('blender:compositor/')) return 'node_compositing'
+  if (ref.startsWith('blender:node/compositor:')) return 'node_compositing'
   if (ref.startsWith('blender:node/material:')) return 'node_material'
   if (ref.startsWith('blender:node/geonodes:')) return 'geometry_nodes'
   if (ref.startsWith('blender:geonodes_input/')) return 'properties'
@@ -610,6 +624,12 @@ function resolveScope(raw) {
   if (kind === 'project' || kind === 'loose' || kind === 'materials') {
     return { kind, name: '', rest: raw.slice(kind.length + 1) }
   }
+  if (kind === 'compositor') {
+    /* `compositor/` is a real level (the effect list, or the legacy single
+       tree); only a name without its separator walks back up to it. */
+    if (name === '') return { kind, name: '', rest }
+    return rest === '' && !raw.endsWith('/') ? resolveScope('compositor/') : { kind, name, rest }
+  }
   const modifierEmpty = kind === 'gn' && (rest.split('/')[0] ?? '') === ''
   const truncated = name === '' || (rest === '' && !raw.endsWith('/'))
   if (truncated || modifierEmpty) {
@@ -632,6 +652,7 @@ function resolveScope(raw) {
  */
 function parentScope(kind, encodedName) {
   if (kind === 'loose' || kind === 'materials') return 'project/'
+  if (kind === 'compositor') return encodedName.length > 0 ? 'compositor/' : 'project/'
   if (kind === 'object' || kind === 'collection' || kind === 'material') return 'project/'
   if (kind === 'gn') return encodedName.length > 0 ? `object/${encodedName}/` : 'project/'
   return undefined
@@ -716,6 +737,20 @@ function projectScopeCandidates(data, filter) {
       ref: `blender:collection/${collection}`,
       clipboard: `@blender/collection/${collection}`,
       drill: `collection/${seg(collection)}/`,
+    }))
+  }
+  const compositors = data?.compositor?.effects ?? []
+  if (compositors.length > 0 && matches('合成')) {
+    const label = data?.compositor?.modern === true ? `${compositors.length} 个合成器` : '合成器'
+    rows.push(row({
+      name: '合成',
+      section: '合成',
+      description: `${label} · Tab 展开`,
+      icon: 'file',
+      blenderIcon: 'node_compositing',
+      ref: 'blender:compositor',
+      clipboard: '@blender/compositor',
+      drill: 'compositor/',
     }))
   }
   const looseCount = (data?.orphans ?? []).length
@@ -950,6 +985,81 @@ function nodeRows(nodes, matches, refFor) {
 }
 
 /**
+ * `compositor/` contents on Blender 5.3+: one row per compositor effect, named
+ * after the effect so the stack can be told apart.
+ * @param project - the project payload.
+ * @param filter - lowercased filter text.
+ * @returns menu candidates.
+ */
+function compositorEffectCandidates(project, filter) {
+  const matches = value => filter.length === 0 || String(value).toLowerCase().includes(filter)
+  const effects = project?.compositor?.effects ?? []
+  const rows = [selfRow({
+    kind: 'compositor',
+    name: '合成',
+    description: '全部合成器 · 选中后引用整条合成链',
+    icon: 'file',
+    blenderIcon: 'node_compositing',
+    ref: 'blender:compositor',
+    clipboard: '@blender/compositor',
+  })]
+  for (const effect of effects) {
+    if (!matches(effect.n)) continue
+    rows.push(row({
+      name: effect.n,
+      section: '合成器',
+      description: '合成器 · Tab 展开节点',
+      icon: 'file',
+      blenderIcon: 'node_compositing',
+      ref: `blender:compositor/${effect.n}`,
+      clipboard: `@blender/compositor/${effect.n}`,
+      drill: `compositor/${seg(effect.n)}/`,
+    }))
+  }
+  return rows
+}
+
+/**
+ * One compositor's node list, with node-group instances first.
+ * @param effectName - the effect that was drilled into, or null for the legacy tree.
+ * @param data - the compositor payload.
+ * @param filter - lowercased filter text.
+ * @returns menu candidates.
+ */
+function compositorNodeCandidates(effectName, data, filter) {
+  const matches = value => filter.length === 0 || String(value).toLowerCase().includes(filter)
+  const tree = data?.tree ?? effectName ?? '合成'
+  const nodes = nodeRows(data?.rows, matches, node => ({
+    ref: `blender:node/compositor:${tree}/${node.n}`,
+    clipboard: `@blender/node/compositor:${tree}/${node.n}`,
+  }))
+  const header = effectName === null
+    ? {
+      name: '合成',
+      description: '合成器整体 · 选中后引用整个合成器',
+      ref: 'blender:compositor',
+      clipboard: '@blender/compositor',
+    }
+    : {
+      name: effectName,
+      description: '合成器本身 · 选中后引用这个合成器',
+      ref: `blender:compositor/${effectName}`,
+      clipboard: `@blender/compositor/${effectName}`,
+    }
+  const rows = [selfRow({
+    kind: 'compositor',
+    name: header.name,
+    description: header.description,
+    icon: 'file',
+    blenderIcon: 'node_compositing',
+    ref: header.ref,
+    clipboard: header.clipboard,
+  })]
+  rows.push(...nodes.groups, ...nodes.plain)
+  return rows
+}
+
+/**
  * Map one drilled scope onto candidates.
  * @param kind - `object`, `collection`, or `material`.
  * @param name - the scoped name.
@@ -1134,6 +1244,14 @@ function buildProjectPython() {
     'orphans = sorted([obj_row(o) for o in scene.objects if all(c == scene.collection for c in o.users_collection)], key=lambda r: r["n"])',
     'all_objects = sorted([obj_row(o) for o in scene.objects], key=lambda r: r["n"])',
     'fname = os.path.basename(bpy.data.filepath) if bpy.data.filepath else "未命名.blend"',
+    'compositors = []',
+    'modern_compositor = hasattr(scene, "compositor_effects")',
+    'if modern_compositor:',
+    '    for effect in scene.compositor_effects:',
+    '        group = getattr(effect, "node_group", None)',
+    '        compositors.append({"n": effect.name, "g": group.name if group is not None else None})',
+    'elif getattr(scene, "node_tree", None) is not None:',
+    '    compositors.append({"n": None, "g": scene.node_tree.name})',
     'out = {',
     '    "project": fname,',
     '    "objects": len(scene.objects),',
@@ -1143,7 +1261,48 @@ function buildProjectPython() {
     '    "orphans": orphans,',
     '    "all_objects": all_objects,',
     '    "mats": sorted(m.name for m in bpy.data.materials),',
+    '    "compositor": {"modern": modern_compositor, "effects": compositors},',
     '}',
+    `print(${JSON.stringify(MARKER)} + json.dumps(out, ensure_ascii=False))`,
+  ].join('\n')
+}
+
+/**
+ * List one compositor's nodes.
+ *
+ * Blender 5.3 replaced the single `scene.node_tree` with a stack of named
+ * `compositor_effects` (like modifiers), so the caller passes the effect it
+ * drilled into; an empty name means "the legacy single tree".
+ * @param effectName - the compositor effect name, or '' for the legacy tree.
+ * @returns the compositor listing snippet.
+ */
+function buildCompositorPython(effectName) {
+  return [
+    'import bpy, json',
+    `effect_name = ${JSON.stringify(effectName)}`,
+    'scene = bpy.context.scene',
+    'modern = hasattr(scene, "compositor_effects")',
+    'out = {"rows": [], "tree": None, "effect": effect_name or None, "modern": modern}',
+    'def node_row(n):',
+    '    tree = getattr(n, "node_tree", None)',
+    '    return {"n": n.name, "t": n.bl_idname, "g": tree.name if tree is not None else None}',
+    'target = None',
+    'if effect_name:',
+    '    effect = None',
+    '    for candidate in getattr(scene, "compositor_effects", []):',
+    '        if candidate.name == effect_name:',
+    '            effect = candidate',
+    '    if effect is None:',
+    '        out["error"] = "compositor effect not found"',
+    '    else:',
+    '        target = getattr(effect, "node_group", None)',
+    'elif modern:',
+    '    out["error"] = "effect name required"',
+    'else:',
+    '    target = getattr(scene, "node_tree", None)',
+    'if target is not None:',
+    '    out["tree"] = target.name',
+    '    out["rows"] = [node_row(n) for n in target.nodes]',
     `print(${JSON.stringify(MARKER)} + json.dumps(out, ensure_ascii=False))`,
   ].join('\n')
 }
@@ -1277,6 +1436,28 @@ function buildSnapshotPython(key) {
     '    names = sorted(m.name for m in bpy.data.materials)',
     '    out["materials"] = names',
     '    out["count"] = len(names)',
+    'elif kind == "compositor":',
+    '    scene = bpy.context.scene',
+    '    if rest:',
+    '        effect = None',
+    '        for candidate in getattr(scene, "compositor_effects", []):',
+    '            if candidate.name == rest:',
+    '                effect = candidate',
+    '        if effect is None:',
+    '            out["error"] = "compositor effect not found"',
+    '        else:',
+    '            group = getattr(effect, "node_group", None)',
+    '            out["effect"] = effect.name',
+    '            out["node_group"] = group.name if group is not None else None',
+    '            out["enable_for_render"] = bool(effect.enable_for_render)',
+    '            out["enable_for_preview"] = bool(effect.enable_for_preview)',
+    '            out["nodes"] = sorted(n.name + ":" + n.bl_idname for n in group.nodes) if group else []',
+    '    elif hasattr(scene, "compositor_effects"):',
+    '        out["effects"] = [{"name": e.name, "node_group": getattr(e, "node_group", None).name if getattr(e, "node_group", None) else None} for e in scene.compositor_effects]',
+    '    else:',
+    '        tree = getattr(scene, "node_tree", None)',
+    '        out["node_group"] = tree.name if tree else None',
+    '        out["nodes"] = sorted(n.name + ":" + n.bl_idname for n in tree.nodes) if tree else []',
     'elif kind == "node":',
     '    tree_spec, _, node_name = rest.partition("/")',
     '    tree_type, _, tree_name = tree_spec.partition(":")',
@@ -1286,7 +1467,7 @@ function buildSnapshotPython(key) {
     '    if tree_type == "material":',
     '        owner = bpy.data.materials.get(tree_name)',
     '        tree = owner.node_tree if owner else None',
-    '    elif tree_type == "geonodes":',
+    '    elif tree_type == "geonodes" or tree_type == "compositor":',
     '        owner = bpy.data.node_groups.get(tree_name)',
     '        tree = owner if owner else None',
     '    elif tree_type == "world":',

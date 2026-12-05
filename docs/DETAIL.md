@@ -15,6 +15,7 @@ instead of below the built-in file and session list.
 └─ 项目                         Tab →
    ├─ 集合                      Tab → 物体 / 子集合
    │  └─ 物体                   Tab → 材质 / 几何节点 / 父级 / 子级
+   ├─ 合成                      Tab → 合成器 → 节点   (5.3+: one row per compositor)
    ├─ 未归类物体                 Tab → the objects outside every collection
    └─ 材质                      Tab → every material
 ```
@@ -90,6 +91,8 @@ not record the trail that led there.
 | 集合 | its objects and sub-collections | member objects and child collections |
 | 未归类物体 | the objects outside every collection | their names and count |
 | 材质 | every material in the file | their names and count |
+| 合成 | the compositors: one row each on 5.3+, the node list on older versions | effect list, or the tree's node list |
+| 合成器 | its compositor nodes | node group name, render/preview flags, node list |
 | 物体 | its material slots, geometry-nodes modifiers, parent, children | type, transform, parent/children, material slots, modifiers, vertex/polygon counts |
 | 材质 | its shader nodes | `use_nodes` and the node list |
 | 几何节点 | the node group's interface inputs and nodes | node group name, input names with current values, node list |
@@ -142,11 +145,22 @@ object/<name>                             material/<name>
 tree/<name>                               (whole subtree)
 loose                                     (the 未归类物体 folder)
 materials                                 (the 材质 folder)
+compositor                                (the whole 合成 folder)
+compositor/<effect>                       (one compositor on 5.3+)
 node/material:<material>/<node>           node/geonodes:<group>/<node>
-node/world:<world>/<node>
+node/compositor:<tree>/<node>             node/world:<world>/<node>
 geonodes/object:<object>/<modifier>
 geonodes_input/object:<object>/<modifier>/<input>
 ```
+
+### Compositor versions
+
+Blender 5.3 replaced the single `scene.node_tree` with a stack of named
+compositor effects (like modifiers), so `合成` lists one row per effect and you
+drill through the effect's name — two compositors must be distinguishable.
+Older versions have exactly one tree, so `合成` opens straight onto its nodes and
+no name level appears. The plugin checks for `scene.compositor_effects`; the same
+menu code serves both shapes.
 
 Node names are only unique inside their tree, so a node reference always
 carries the tree it belongs to.
