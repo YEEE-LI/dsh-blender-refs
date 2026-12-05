@@ -1,0 +1,4 @@
+- insert:
+    - id: blender-refs
+      name: '@local/dsh-blender-refs'
+      config: {}

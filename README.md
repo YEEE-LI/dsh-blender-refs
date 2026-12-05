@@ -1,0 +1,166 @@
+# dsh-blender-refs
+
+在 DeepSeek Harness（DSH）的 `@` 菜单里加入 **Blender** 来源：按层级浏览当前打开的
+Blender 场景，引用物体、集合、材质、几何节点，发送时把一份只读快照注入模型上下文。
+
+- 菜单是**层级导航**，不是平铺列表：项目 → 集合 → 物体 → 材质 / 几何节点 / 父子级
+- 支持**下钻**（Tab / 左键）、**上级**（退格）、**整层搜索**（直接打字）
+- 一条消息可以引用多个对象，快照会合并成一块
+- 图标用 Blender 自己的大纲图标
+
+## 依赖
+
+**DSH 侧全部自带**，不需要额外安装任何 DSH 插件：
+
+| 依赖 | 说明 |
+|---|---|
+| `webServer` / `tools` / `mcpManager` | DSH 自带服务 |
+| `@deepseek-ai/dsh-client-ui-input-trigger` | DSH 自带的 `@` 触发器注册表 |
+| `react` | 浏览器模块表提供，不要自己装 |
+
+**你需要自备的三样**：
+
+1. Blender 里安装并启用 **MCP for Blender** 插件（`blender_mcp.py`）
+2. [`uv`](https://docs.astral.sh/uv/)（提供 `uvx`）
+3. 在 DSH profile 里为这个 Blender 配一个 MCP 服务器条目（见下）
+
+## 安装
+
+### 1. Blender 侧
+
+```bash
+uvx mcp-for-blender install-addon
+```
+
+然后在 Blender 里 `Preferences → Add-ons` 启用 **MCP for Blender**。
+它的 `Auto-Start Server` 默认开，端口默认 `9876`，Blender 一启动就在监听。
+
+### 2. DSH 侧配置 MCP 服务器
+
+编辑你的 profile 里的 `cordis.patch.yml`（通常
+`~/.dsh/profiles/<profile>/cordis.patch.yml`），加入一个 `mcp-manager` 条目：
+
+```yaml
+- id: mcp-manager
+  name: "@deepseek-ai/dsh-mcp-manager"
+  config:
+    servers:
+      blender:
+        transport: stdio
+        command: 'C:\path\to\uvx.exe'   # 换成你机器上的 uvx（在 PATH 里就直接写 uvx）
+        args: [ 'mcp-for-blender' ]
+        env:
+          BLENDER_PORT: '9876'
+        startupTimeoutMs: 60000
+```
+
+`blender` 这个键名就是本插件默认使用的服务器名。
+
+### 3. 安装本插件
+
+两种方式任选：
+
+**用界面**：DSH → Plugins → **Add plugin** → 选择本目录（含 `package.json` 的那一层）。
+
+**用命令行 / 让 agent 装**：`plugin_manager` 的 `install_bundle`，`target` 填本目录的绝对路径。
+
+装完**刷新 Web 页面**（客户端那一半要重新加载）。
+
+## 使用
+
+输入 `@`，菜单最上方就是 Blender 分组。
+
+```
+@                    项目（.blend 文件名）
+└─ 项目               顶层集合 / 未归类物体 / 材质
+   ├─ 集合            该集合的物体 + 子集合
+   │  └─ 物体         材质 / 几何节点 / 父级 / 子级
+   ├─ 未归类物体       不在任何集合里的物体
+   └─ 材质            全部材质 → 节点
+```
+
+### 操作
+
+| 手势 | 可下钻的行 | 不可下钻的行 |
+|---|---|---|
+| `Tab` | 下钻 | 选中 |
+| 左键点击 | 下钻 | 选中 |
+| `回车` | **选中这一行本身** | 选中 |
+| `退格` | 回上一级 | 回上一级 |
+
+- 每一层的第一行是**「当前」**：点它就是引用整个集合 / 物体 / 材质，不再往下钻。
+- 直接打字是**搜索**：`@cube` 跨集合、物体、材质一起匹配；项目行始终固定在第一位。
+- 同名会区分：集合 `地` 与材质 `地` 显示为 `地（集合）` / `地（材质）`。
+- 一个消息里引用多个：插入一个后再按 `@` 继续，发送时合并成一块 `referenced-blender`。
+
+## 配置
+
+在该插件行里可覆盖默认值：
+
+```yaml
+- id: blender-refs
+  name: '@local/dsh-blender-refs'
+  config:
+    serverName: blender   # MCP 服务器名，默认 blender
+    port: 9876            # Blender 插件监听端口，默认 9876
+```
+
+## 排错
+
+| 现象 | 处理 |
+|---|---|
+| `@` 菜单里没有 Blender 分组 | 页面是否刷新；DSH 控制台有无模块加载错误 |
+| 分组里只有「Blender 未连接」 | 看括号里的原因：端口未监听 / MCP 重连中 / MCP 未配置。启动 Blender 后重新输入 `@` |
+| 下钻后是空的 | 该集合确实没有内容，或该物体没有材质/几何节点/父子级 |
+| 选中了但发送时没有快照 | 宿主没生效：重载插件（`plugin_manager` 关一次再开），确认 `/blender-refs/health` 正常 |
+| 端口不是 9876 | Blender 偏好设置里改 Port，同时改本插件配置的 `port` 与 MCP 条目的 `BLENDER_PORT` |
+
+自检接口：`http://127.0.0.1:<DSH端口>/blender-refs/health`。
+
+## 开发
+
+```
+index.js        宿主半边（路由 + agent/pre-step 注入）
+client.js       浏览器半边（@ 来源、图标、手势）
+icons-src/      Blender 原始图标 SVG
+scripts/        重新生成内联图标表
+tests/          无需浏览器的自检脚本
+```
+
+重新生成图标（`build-icons` 输出内联表，`splice-icons` 拼进 `client.js`）：
+
+```bash
+node scripts/build-icons.mjs icons-src .tmp/icons-data.js
+node scripts/splice-icons.mjs client.js .tmp/icons-data.js
+node scripts/preview-icons.mjs .tmp/icons-data.js .tmp/preview.html   # 生成预览页
+```
+
+跑自检（只需 Node，不需要 Blender）：
+
+```bash
+node tests/check-gestures.mjs   # 手势 → 下钻/选中
+node tests/check-icons.mjs      # 图标令牌 → 组件
+node tests/check-multi.mjs      # 一条消息多个引用 → 合并快照
+```
+
+改宿主 `index.js` 需要重载插件；改客户端 `client.js` 需要刷新页面。
+
+## 许可
+
+本插件以 **GPL-2.0-or-later** 发布，完整文本见 [LICENSE](LICENSE)。
+
+菜单图标取自 Blender 源码 `release/datafiles/icons_svg`（原始 SVG 保留在
+`icons-src/`），版权归 Blender Foundation，同样以 GPL-2.0-or-later 授权；
+再分发时请保留 [NOTICE](NOTICE) 中的署名。
+
+---
+
+## English quick start
+
+Adds a hierarchical `@blender` source to DeepSeek Harness. Requires the **MCP for
+Blender** addon enabled in Blender (port `9876`), an `mcp-manager` server entry
+named `blender` in your DSH profile, and this bundle installed as a local
+directory. Refresh the web page afterwards.
+
+Click or `Tab` drills, `Enter` selects the row itself, `Backspace` walks up, and
+typing searches every kind at once. Licensed GPL-2.0-or-later.

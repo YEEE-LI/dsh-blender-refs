@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Blender references",
+    "description": "Adds an @blender source that references objects, collections, and materials in the live Blender scene and gives the model a read-only scene snapshot.",
+    "detail": "docs/DETAIL.md"
+  }
+}

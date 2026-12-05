@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Blender 引用",
+    "description": "在 @ 菜单中加入 blender 来源，可引用当前 Blender 场景里的物体、集合与材质，并给模型附上一份只读场景快照。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,25 @@
+dsh-blender-refs
+Copyright (C) 2026 the contributors
+
+This program is free software; you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version. See LICENSE for the full text.
+
+--------------------------------------------------------------------------
+Third-party artwork
+
+The menu icons in `client.js` are derived from the Blender icon set:
+
+  release/datafiles/icons_svg/*
+  Blender source tree — https://projects.blender.org/blender/blender
+
+  Copyright (C) Blender Foundation
+  Licensed under the GNU General Public License, version 2 or later.
+
+The original SVG files are kept in `icons-src/` for provenance. They were
+converted to inline markup (metadata stripped, fills normalized to
+`currentColor`) by `scripts/build-icons.mjs`; the artwork itself is unchanged.
+
+Blender is a registered trademark of the Blender Foundation. This project is
+not affiliated with or endorsed by the Blender Foundation.
