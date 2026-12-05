@@ -44,6 +44,12 @@ one. On send, every citation in the message is collected in order and merged
 into a single `<referenced-blender>` block, so the model sees them together.
 
 Citing the same row twice produces two entries; there is no de-duplication.
+Each message resolves up to 24 references in parallel; beyond that the extra
+ones are reported as omitted.
+
+Blender names may contain `(`, `)`, `]` or `%`. Those characters are escaped in
+the serialized mention (`Cube (copy)` travels as `Cube %28copy%29`) and restored
+on the host, so a name never cuts the mention apart.
 
 ## Gestures
 

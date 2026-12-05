@@ -78,6 +78,27 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Characters that would close a mention's delimiters, as percent escapes. */
+    const MENTION_CODES = {
+      '%': '%25',
+      '\\': '%5C',
+      '[': '%5B',
+      ']': '%5D',
+      '(': '%28',
+      ')': '%29',
+      '\n': '%0A',
+    }
+
+    /**
+     * Protect a Blender name inside `@[label](blender:key)`; a `)`, `]` or
+     * newline in a name would otherwise cut the mention apart.
+     * @param {string} text - raw label or key.
+     * @returns the escaped text.
+     */
+    function escapeMention(text) {
+      return String(text).replace(/[%\\\[\]()\n]/g, c => MENTION_CODES[c])
+    }
+
     /**
      * Breadcrumb of the open drill scope; synchronous because the pipeline polls it per hit.
      * @param {string} query - live text after `@`.
@@ -104,10 +125,11 @@ window.__ModuleLoader__.load({
         ]
       }
       const name = decode(encodedName)
-      /* Matches the host half: an incomplete path reads as the level above,
-         which is how Backspace walks up. */
+      /* Matches the host half: a path that lost its trailing separator and
+         carries no filter text reads as the level above, which is how Backspace
+         walks up; typed text after the separator stays in the scope. */
       const incomplete = encodedName === ''
-        || !query.endsWith('/')
+        || ((rest ?? '') === '' && !query.endsWith('/'))
         || (kind === 'gn' && (rest ?? '').split('/')[0] === '')
       if (incomplete) {
         if (kind === 'gn' && encodedName !== '') {
@@ -198,7 +220,15 @@ window.__ModuleLoader__.load({
          * the drill gesture, so the press is timed here rather than guessed.
          */
         let pointerDownAt = 0
-        const markPointer = () => { pointerDownAt = Date.now() }
+        /* Only a press on a menu row counts: clicking the composer (or anywhere
+           else) and then pressing Enter within the window must still read as a
+           keyboard pick. */
+        const markPointer = (event) => {
+          const target = event?.target
+          if (target === undefined || target === null || typeof target !== 'object') return
+          const option = typeof target.closest === 'function' ? target.closest('[role="option"]') : null
+          if (option !== null) pointerDownAt = Date.now()
+        }
         ctx.effect(() => {
           document.addEventListener('mousedown', markPointer, true)
           return () => { document.removeEventListener('mousedown', markPointer, true) }
@@ -290,7 +320,11 @@ window.__ModuleLoader__.load({
           },
           codec: {
             clipboardText: ref => labels.get(ref) ?? fallbackLabel(ref),
-            serialize: ref => Promise.resolve(`@[${labels.get(ref) ?? fallbackLabel(ref)}](${ref})`),
+            serialize: (ref) => {
+              const label = labels.get(ref) ?? fallbackLabel(ref)
+              const key = ref.startsWith('blender:') ? ref.slice('blender:'.length) : ref
+              return Promise.resolve(`@[${escapeMention(label)}](blender:${escapeMention(key)})`)
+            },
           },
         }
 

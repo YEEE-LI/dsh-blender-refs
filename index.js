@@ -30,6 +30,38 @@ const MENTION = /@\[([^\]\n]+)\]\(blender:([^)]+)\)/g
 /** Sentinels the injected Python wraps its JSON payload in. */
 const MARKER = '@@BLENDER_REFS@@'
 
+/**
+ * Characters that would close a mention's delimiters, as percent escapes.
+ * A Blender name may legitimately contain `)`, `]`, `%` or a newline, and those
+ * cannot appear literally inside `@[label](blender:key)`.
+ */
+const MENTION_ESCAPES = [
+  [/%/g, '%25'],
+  [/\\/g, '%5C'],
+  [/\[/g, '%5B'],
+  [/\]/g, '%5D'],
+  [/\(/g, '%28'],
+  [/\)/g, '%29'],
+  [/\n/g, '%0A'],
+]
+
+/**
+ * Reverse {@link MENTION_ESCAPES}. `%25` is restored last so an escaped literal
+ * percent cannot be mistaken for the start of another escape.
+ * @param text - escaped mention fragment.
+ * @returns the original text.
+ */
+function unescapeMention(text) {
+  return String(text)
+    .replace(/%5C/gi, '\\')
+    .replace(/%5B/gi, '[')
+    .replace(/%5D/gi, ']')
+    .replace(/%28/gi, '(')
+    .replace(/%29/gi, ')')
+    .replace(/%0A/gi, '\n')
+    .replace(/%25/gi, '%')
+}
+
 /** A drilled scope: `<kind>/<name>/<rest>`. `project/` carries an empty name. */
 const SCOPE = /^(project|loose|materials|object|collection|material|gn)\/([^/]*)\/?(.*)$/
 
@@ -48,6 +80,15 @@ const DEFAULT_PORT = 9876
 
 /** Milliseconds the reachability probe may take before calling Blender absent. */
 const PORT_PROBE_MS = 400
+
+/** Milliseconds one snapshot read may spend inside Blender. */
+const SNAPSHOT_DEADLINE_MS = 20000
+
+/** References resolved per message; the rest report an explicit omission. */
+const MAX_REFERENCES = 24
+
+/** Cached listings kept before the oldest is dropped. */
+const MAX_CACHE_ENTRIES = 128
 
 /** Host services this plugin cannot work without. */
 export const inject = ['webServer']
@@ -88,7 +129,7 @@ export function apply(ctx, config = {}) {
         type: 'tool-call',
         id: `blender-refs-${++seq}`,
         name: toolName,
-        arguments: JSON.stringify({ code, user_prompt: 'Blender @ reference snapshot' }),
+        arguments: JSON.stringify({ code }),
       }],
     })
     const first = batch.results[0]
@@ -115,6 +156,12 @@ export function apply(ctx, config = {}) {
     if (hit !== undefined && Date.now() - hit.at < CACHE_TTL_MS) return hit.data
     const data = await produce()
     cache.set(key, { at: Date.now(), data })
+    /* Bounded: a long session browsing many scopes must not keep every payload. */
+    while (cache.size > MAX_CACHE_ENTRIES) {
+      const oldest = cache.keys().next().value
+      if (oldest === undefined) break
+      cache.delete(oldest)
+    }
     return data
   }
 
@@ -138,32 +185,19 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * Resolve the rows for one query, drilling when the query names a scope.
+   * Split a query into a scope plus its in-scope filter (see {@link resolveScope}).
    * @param raw - the live query text after `@`.
    * @returns menu candidates.
    */
   async function candidatesFor(raw) {
-    let scope = SCOPE.exec(raw)
-    if (scope !== null) {
-      /* Backspace walks up: a scope only counts while its path still ends with
-         the separator, still names something, and — for `gn` — still names the
-         modifier. Anything else reads as the level above. The nameless scopes
-         (`project/`, `loose/`, `materials/`) are exempt. */
-      const nameless = scope[1] === 'project' || scope[1] === 'loose' || scope[1] === 'materials'
-      const modifierEmpty = scope[1] === 'gn' && (scope[3].split('/')[0] ?? '') === ''
-      const incomplete = !nameless && (scope[2] === '' || !raw.endsWith('/') || modifierEmpty)
-      if (incomplete) {
-        const parent = parentScope(scope[1], scope[2])
-        scope = parent === undefined ? null : SCOPE.exec(parent)
-      }
-    }
+    const scope = resolveScope(raw)
     if (scope === null) {
       const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
       return searchCandidates(data, raw)
     }
-    const kind = scope[1]
-    const rest = scope[3]
-    let name = scope[2]
+    const kind = scope.kind
+    const rest = scope.rest
+    let name = scope.name
     /* Drill paths percent-encode names: the `@` token stops at whitespace. */
     try {
       name = decodeURIComponent(name)
@@ -310,9 +344,10 @@ export function apply(ctx, config = {}) {
           return block
         }
         const text = block.text.replace(MENTION, (_match, label, key) => {
-          cited.push({ label, key })
+          const decodedLabel = unescapeMention(label)
+          cited.push({ label: decodedLabel, key: unescapeMention(key) })
           touched = true
-          return `@${label}`
+          return `@${decodedLabel}`
         })
         return { ...block, text }
       })
@@ -322,14 +357,18 @@ export function apply(ctx, config = {}) {
       }
       changed = true
       out.push({ ...message, content })
-      const snapshots = []
-      for (const item of cited) {
-        try {
-          snapshots.push(await runPython(buildSnapshotPython(item.key), signal))
-        } catch (error) {
-          snapshots.push({ key: item.key, error: error instanceof Error ? error.message : String(error) })
+      /* Resolve in parallel with one deadline each: a hung addon must not hold
+         the whole send, and N citations must not cost N round trips in series. */
+      const snapshots = await Promise.all(cited.map(async (item, index) => {
+        if (index >= MAX_REFERENCES) {
+          return { key: item.key, error: `超过每条消息 ${MAX_REFERENCES} 个引用的上限` }
         }
-      }
+        try {
+          return await runPython(buildSnapshotPython(item.key), signal, SNAPSHOT_DEADLINE_MS)
+        } catch (error) {
+          return { key: item.key, error: error instanceof Error ? error.message : String(error) }
+        }
+      }))
       out.push(contextMessage(renderSnapshots(cited, snapshots)))
     }
     return changed ? out : messages
@@ -549,6 +588,35 @@ function probePort(port, timeoutMs) {
     socket.once('timeout', () => finish(false))
     socket.once('error', () => finish(false))
   })
+}
+
+/**
+ * Split a query into a scope plus its in-scope filter.
+ *
+ * A named scope is live only while its remainder is either the trailing
+ * separator or typed filter text: `collection/Props` (the separator was
+ * backspaced away) reads as the level above, while `collection/Props/Cu` stays
+ * inside and filters. The nameless scopes (`project/`, `loose/`, `materials/`)
+ * carry no name, so everything after the kind is filter text.
+ * @param raw - the live query text after `@`.
+ * @returns `{ kind, name, rest }`, or null for the top level.
+ */
+function resolveScope(raw) {
+  const scope = SCOPE.exec(raw)
+  if (scope === null) return null
+  const kind = scope[1]
+  const name = scope[2]
+  const rest = scope[3]
+  if (kind === 'project' || kind === 'loose' || kind === 'materials') {
+    return { kind, name: '', rest: raw.slice(kind.length + 1) }
+  }
+  const modifierEmpty = kind === 'gn' && (rest.split('/')[0] ?? '') === ''
+  const truncated = name === '' || (rest === '' && !raw.endsWith('/'))
+  if (truncated || modifierEmpty) {
+    const parent = parentScope(kind, name)
+    return parent === undefined ? null : resolveScope(parent)
+  }
+  return { kind, name, rest }
 }
 
 /**

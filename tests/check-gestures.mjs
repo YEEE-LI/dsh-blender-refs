@@ -28,7 +28,11 @@ const ctx = {
 const fakeReact = { createElement: (type, props) => ({ type, props }) }
 captured.factory(() => fakeReact).apply(ctx)
 
-const click = () => { for (const fn of listeners) fn() }
+const click = () => {
+  /* A press whose target sits inside a menu row (role="option"). */
+  const row = { closest: selector => (selector === '[role="option"]' ? {} : null) }
+  for (const fn of listeners) fn({ target: row })
+}
 
 const drillable = {
   name: 'Collection',
