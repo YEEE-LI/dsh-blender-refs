@@ -58,6 +58,12 @@ uvx mcp-for-blender install-addon
 
 ### 3. 安装本插件
 
+先拿到代码：
+
+```bash
+git clone https://github.com/YEEE-LI/dsh-blender-refs.git
+```
+
 两种方式任选：
 
 **用界面**：DSH → Plugins → **Add plugin** → 选择本目录（含 `package.json` 的那一层）。
