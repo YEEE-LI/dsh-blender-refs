@@ -38,6 +38,8 @@ const makeElement = (tag) => {
 const options = [
   Object.assign(makeElement('div'), { id: 'dsh-slash-option-blender-0' }),
   Object.assign(makeElement('div'), { id: 'dsh-slash-option-blender-1' }),
+  /* The row text does not match row 2: a star here would sit on the wrong candidate. */
+  Object.assign(makeElement('div'), { id: 'dsh-slash-option-blender-2', textContent: 'Something else' }),
   /* A different source's row must be left alone. */
   Object.assign(makeElement('div'), { id: 'dsh-slash-option-file-0' }),
 ]
@@ -105,7 +107,13 @@ check('an un-favorited row is hollow', starOf(0).textContent, '☆')
 check('a favorited row is lit', starOf(1).textContent, '★')
 check('the lit star is yellow', starOf(1).style.color, '#f5b301')
 check('the star is bigger than the row text', starOf(0).style.fontSize, '17px')
-check('another source\'s row is untouched', options[2].children.length, 0)
+check('a label mismatch gets no star', starOf(2), undefined)
+check('another source\'s row is untouched', options[3].children.length, 0)
+
+console.log('\n=== every write carries a JSON content-type ===')
+const posts = [...client.matchAll(/method: 'POST'/g)].map(m => m.index)
+const missing = posts.filter(index => !client.slice(Math.max(0, index - 400), index + 400).includes('content-type'))
+check('all POST calls send JSON', missing.length, 0)
 
 console.log('\n=== a press on the star is a toggle, not a pick ===')
 const star = starOf(0)

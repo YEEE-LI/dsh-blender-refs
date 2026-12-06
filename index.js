@@ -370,6 +370,7 @@ export function apply(ctx, config = {}) {
   /* In-memory library; mutations are synchronous and persist afterwards. */
   let libraryCache
   let libraryWrites = Promise.resolve()
+  let libraryDirty = false
   /* Absolute .blend path of the project the menu last read, the library key. */
   let currentProjectPath = ''
   let seq = 0
@@ -394,8 +395,10 @@ export function apply(ctx, config = {}) {
     const next = normalizeSettings({ ...settings, ...patch }, settings)
     Object.assign(settings, next)
     cache.clear()
+    const temporary = `${settingsFile}.tmp`
     try {
-      await writeFile(settingsFile, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+      await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+      await rename(temporary, settingsFile)
     } catch {
       /* a read-only profile keeps the in-memory values */
     }
@@ -446,14 +449,20 @@ export function apply(ctx, config = {}) {
    * @returns the queued write.
    */
   function persistLibrary() {
-    const payload = `${JSON.stringify(libraryCache, null, 2)}\n`
+    libraryDirty = true
     libraryWrites = libraryWrites.then(async () => {
-      const temporary = `${libraryFile}.tmp`
-      try {
-        await writeFile(temporary, payload, 'utf8')
-        await rename(temporary, libraryFile)
-      } catch {
-        /* a read-only profile keeps the in-memory state */
+      /* One write per burst: ten favorites in a row cost one file write. */
+      while (libraryDirty) {
+        libraryDirty = false
+        const payload = `${JSON.stringify(libraryCache, null, 2)}\n`
+        const temporary = `${libraryFile}.tmp`
+        try {
+          await writeFile(temporary, payload, 'utf8')
+          await rename(temporary, libraryFile)
+        } catch {
+          /* a read-only profile keeps the in-memory state */
+          return
+        }
       }
     }).catch(() => {})
     return libraryWrites
@@ -465,13 +474,16 @@ export function apply(ctx, config = {}) {
    * @returns nothing.
    */
   function pruneProjects() {
-    const keys = Object.keys(libraryCache.projects)
-    if (keys.length <= MAX_PROJECT_BUCKETS) return
-    const newest = keys
-      .sort((a, b) => (libraryCache.projects[b]?.updatedAt ?? 0) - (libraryCache.projects[a]?.updatedAt ?? 0))
+    const entries = Object.entries(libraryCache.projects).filter(([, bucket]) => {
+      const usage = Object.keys(bucket?.usage ?? {}).length
+      const favorites = Array.isArray(bucket?.favorites) ? bucket.favorites.length : 0
+      return usage > 0 || favorites > 0
+    })
+    const newest = entries
+      .sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0))
       .slice(0, MAX_PROJECT_BUCKETS)
     const kept = {}
-    for (const key of newest) kept[key] = libraryCache.projects[key]
+    for (const [key, bucket] of newest) kept[key] = bucket
     libraryCache.projects = kept
   }
 

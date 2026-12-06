@@ -449,13 +449,26 @@ window.__ModuleLoader__.load({
             key: 'clear',
             type: 'button',
             onClick: async () => {
-              await fetch('/blender-refs/usage/clear', { method: 'POST' }).catch(() => {})
-              setStatus('cleared')
+              setStatus('clearing')
+              try {
+                const response = await fetch('/blender-refs/usage/clear', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: '{}',
+                })
+                if (!response.ok) throw new Error(String(response.status))
+                setStatus('cleared')
+              } catch {
+                setStatus('error')
+              }
             },
             style: { ...inputStyle, width: 'auto', padding: '5px 14px', cursor: 'pointer' },
           }, '清空使用记录'),
           h('span', { key: 'status', style: labelStyle },
-            status === 'saved' ? '已保存' : status === 'cleared' ? '已清空' : status === 'error' ? '保存失败' : ''),
+            status === 'saved' ? '已保存'
+              : status === 'clearing' ? '正在清空…'
+                : status === 'cleared' ? '已清空'
+                  : status === 'error' ? '操作失败' : ''),
         ]),
       ])
     }
@@ -536,6 +549,42 @@ window.__ModuleLoader__.load({
         }
 
         /**
+         * Show a short message at the bottom right. Our own node, so no host
+         * API is needed and nothing is left behind.
+         * @param text - the message.
+         */
+        function showToast(text) {
+          try {
+            if (typeof document?.createElement !== 'function' || document.body === undefined) return
+            const node = document.createElement('div')
+            node.textContent = text
+            const style = node.style
+            style.position = 'fixed'
+            style.right = '16px'
+            style.bottom = '16px'
+            style.padding = '8px 14px'
+            style.borderRadius = '8px'
+            style.background = 'rgba(24, 24, 28, 0.94)'
+            style.color = '#fff'
+            style.fontSize = '12px'
+            style.lineHeight = '18px'
+            style.zIndex = '2147483000'
+            style.pointerEvents = 'none'
+            style.opacity = '0'
+            style.transition = 'opacity 150ms ease'
+            document.body.appendChild(node)
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { node.style.opacity = '1' })
+            else node.style.opacity = '1'
+            setTimeout(() => {
+              node.style.opacity = '0'
+              setTimeout(() => { if (typeof node.remove === 'function') node.remove() }, 260)
+            }, 2200)
+          } catch {
+            /* feedback is best effort */
+          }
+        }
+
+        /**
          * Toggle one favorite from its star element.
          * @param star - the star span.
          */
@@ -562,8 +611,10 @@ window.__ModuleLoader__.load({
             }
             if (result?.reason === 'limit') {
               star.title = `收藏已满（最多 ${result.max} 个），先取消一个`
+              showToast(`收藏已满（最多 ${result.max} 个），先取消一个再收藏`)
             } else if (result?.reason === 'disabled') {
               star.title = '收藏已在设置里关闭（上限 0）'
+              showToast('收藏已在设置里关闭：把「收藏」上限改成大于 0')
             }
             notifyLexicon()
           } catch {
@@ -618,11 +669,9 @@ window.__ModuleLoader__.load({
           if (starRows.length === 0) return
           if (typeof document?.querySelectorAll !== 'function') return
           const options = document.querySelectorAll('[role="option"]')
-          if (options.length === 0) {
-            /* The menu closed: stop walking the DOM until the next fetch. */
-            starRows = []
-            return
-          }
+          /* No rows yet: React may not have committed this frame, so keep the
+             rows and let the next mutation observer tick retry. */
+          if (options.length === 0) return
           const prefix = 'dsh-slash-option-blender-'
           for (const option of options) {
             const id = option.id
