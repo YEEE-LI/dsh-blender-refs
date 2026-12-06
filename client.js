@@ -218,9 +218,252 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /* ---------------------------------------------------------------------
+     * Settings section for 插件 → 已安装插件 → blender 引用.
+     *
+     * The page renders `plugins.detail.section` for every package, so this
+     * returns null unless the open package is this bundle. Everything shown
+     * here is written through the host's own /settings route, which keeps the
+     * values in blender-refs-settings.json beside the usage history.
+     * ------------------------------------------------------------------- */
+    const PACKAGE_NAME = '@local/dsh-blender-refs'
+
+    const labelStyle = { fontSize: 12, opacity: 0.7 }
+    const rowStyle = {
+      display: 'flex',
+      alignItems: 'center',
+      gap: 8,
+      padding: '6px 8px',
+      borderRadius: 6,
+      border: '1px solid',
+      borderColor: 'color-mix(in srgb, currentColor 14%, transparent)',
+      background: 'color-mix(in srgb, currentColor 4%, transparent)',
+      cursor: 'grab',
+      fontSize: 13,
+      userSelect: 'none',
+    }
+    const inputStyle = {
+      width: 120,
+      padding: '4px 6px',
+      fontSize: 13,
+      borderRadius: 6,
+      border: '1px solid',
+      borderColor: 'color-mix(in srgb, currentColor 22%, transparent)',
+      background: 'transparent',
+      color: 'inherit',
+    }
+    const fieldStyle = {
+      display: 'grid',
+      gridTemplateColumns: '150px 1fr',
+      alignItems: 'center',
+      gap: 8,
+      marginBottom: 8,
+    }
+
+    /** Order shown by the draggable list: known sections first, in saved order. */
+    function orderedSections(settings) {
+      const known = Array.isArray(settings?.sections) ? settings.sections : []
+      const saved = Array.isArray(settings?.sectionOrder) ? settings.sectionOrder : []
+      const byName = new Map(known.map(section => [section.name, section]))
+      const ordered = saved.filter(name => byName.has(name)).map(name => byName.get(name))
+      for (const section of known) {
+        if (!saved.includes(section.name)) ordered.push(section)
+      }
+      return ordered
+    }
+
+    function SettingsBody() {
+      const [settings, setSettings] = React.useState(undefined)
+      const [status, setStatus] = React.useState('idle')
+      const dragIndex = React.useRef(-1)
+
+      React.useEffect(() => {
+        let alive = true
+        fetch('/blender-refs/settings')
+          .then(response => response.json())
+          .then(json => { if (alive) setSettings(json) })
+          .catch(() => { if (alive) setStatus('error') })
+        return () => { alive = false }
+      }, [])
+
+      if (settings === undefined) {
+        return h('p', { style: labelStyle }, status === 'error' ? '读取设置失败' : '正在读取设置…')
+      }
+
+      const save = async (patch) => {
+        setStatus('saving')
+        try {
+          const response = await fetch('/blender-refs/settings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(patch),
+          })
+          setSettings(await response.json())
+          setStatus('saved')
+        } catch {
+          setStatus('error')
+        }
+      }
+
+      const setField = (key, value) => setSettings(previous => ({ ...previous, [key]: value }))
+      const sections = orderedSections(settings)
+
+      const onDragStart = index => (event) => {
+        dragIndex.current = index
+        event.dataTransfer.effectAllowed = 'move'
+        /* Firefox refuses to start a drag without payload. */
+        event.dataTransfer.setData('text/plain', String(index))
+      }
+      const onDragOver = index => (event) => {
+        event.preventDefault()
+        const from = dragIndex.current
+        if (from < 0 || from === index) return
+        const next = [...sections]
+        const [moved] = next.splice(from, 1)
+        next.splice(index, 0, moved)
+        dragIndex.current = index
+        setSettings(previous => ({ ...previous, sectionOrder: next.map(section => section.name) }))
+      }
+      const onDrop = () => {
+        dragIndex.current = -1
+        save({ sectionOrder: sections.map(section => section.name) })
+      }
+      const move = (index, delta) => {
+        const target = index + delta
+        if (target < 0 || target >= sections.length) return
+        const next = [...sections]
+        const [moved] = next.splice(index, 1)
+        next.splice(target, 0, moved)
+        save({ sectionOrder: next.map(section => section.name) })
+      }
+
+      return h('div', { style: { display: 'grid', gap: 18 } }, [
+        h('section', { key: 'fields', style: { display: 'grid', gap: 10 } }, [
+          h('h4', { key: 'title', style: { margin: 0, fontSize: 13, fontWeight: 600 } }, '连接'),
+          h('div', { key: 'server', style: fieldStyle }, [
+            h('span', { key: 'label', style: labelStyle }, 'MCP 服务器名'),
+            h('input', {
+              key: 'input',
+              style: inputStyle,
+              value: settings.serverName ?? '',
+              onChange: event => setField('serverName', event.currentTarget.value),
+            }),
+          ]),
+          h('div', { key: 'port', style: fieldStyle }, [
+            h('span', { key: 'label', style: labelStyle }, 'Blender 端口'),
+            h('input', {
+              key: 'input',
+              type: 'number',
+              min: 1,
+              max: 65535,
+              style: inputStyle,
+              value: settings.port ?? 9876,
+              onChange: event => setField('port', Number(event.currentTarget.value)),
+            }),
+          ]),
+          h('h4', { key: 'usage-title', style: { margin: '6px 0 0', fontSize: 13, fontWeight: 600 } }, '最近使用'),
+          h('div', { key: 'recent', style: fieldStyle }, [
+            h('span', { key: 'label', style: labelStyle }, '「最近使用」条数'),
+            h('input', {
+              key: 'input',
+              type: 'number',
+              min: 0,
+              max: 20,
+              style: inputStyle,
+              value: settings.recentCount ?? 0,
+              onChange: event => setField('recentCount', Number(event.currentTarget.value)),
+            }),
+          ]),
+          h('div', { key: 'frequent', style: fieldStyle }, [
+            h('span', { key: 'label', style: labelStyle }, '「最常使用」条数'),
+            h('input', {
+              key: 'input',
+              type: 'number',
+              min: 0,
+              max: 20,
+              style: inputStyle,
+              value: settings.frequentCount ?? 0,
+              onChange: event => setField('frequentCount', Number(event.currentTarget.value)),
+            }),
+          ]),
+          h('p', { key: 'hint', style: { ...labelStyle, margin: 0 } }, '填 0 隐藏对应分组。'),
+        ]),
+        h('section', { key: 'order', style: { display: 'grid', gap: 8 } }, [
+          h('h4', { key: 'title', style: { margin: 0, fontSize: 13, fontWeight: 600 } }, '@ 菜单分类顺序'),
+          h('p', { key: 'hint', style: { ...labelStyle, margin: 0 } }, '拖动调整，松手即保存。'),
+          h('div', { key: 'list', style: { display: 'grid', gap: 6 } }, sections.map((section, index) => h('div', {
+            key: section.name,
+            draggable: true,
+            style: rowStyle,
+            onDragStart: onDragStart(index),
+            onDragOver: onDragOver(index),
+            onDrop,
+            onDragEnd: () => { dragIndex.current = -1 },
+          }, [
+            h('span', { key: 'grip', style: { opacity: 0.45, fontSize: 14 } }, '⠿'),
+            h('span', { key: 'label', style: { flex: 1 } }, section.label ?? section.name),
+            h('button', {
+              key: 'up',
+              type: 'button',
+              title: '上移',
+              onClick: () => move(index, -1),
+              style: { background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: 12 },
+            }, '↑'),
+            h('button', {
+              key: 'down',
+              type: 'button',
+              title: '下移',
+              onClick: () => move(index, 1),
+              style: { background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: 12 },
+            }, '↓'),
+          ]))),
+        ]),
+        h('section', { key: 'actions', style: { display: 'flex', alignItems: 'center', gap: 10 } }, [
+          h('button', {
+            key: 'save',
+            type: 'button',
+            onClick: () => save({
+              serverName: settings.serverName,
+              port: settings.port,
+              recentCount: settings.recentCount,
+              frequentCount: settings.frequentCount,
+            }),
+            disabled: status === 'saving',
+            style: { ...inputStyle, width: 'auto', padding: '5px 14px', cursor: 'pointer' },
+          }, status === 'saving' ? '保存中…' : '保存'),
+          h('button', {
+            key: 'clear',
+            type: 'button',
+            onClick: async () => {
+              await fetch('/blender-refs/usage/clear', { method: 'POST' }).catch(() => {})
+              setStatus('cleared')
+            },
+            style: { ...inputStyle, width: 'auto', padding: '5px 14px', cursor: 'pointer' },
+          }, '清空使用记录'),
+          h('span', { key: 'status', style: labelStyle },
+            status === 'saved' ? '已保存' : status === 'cleared' ? '已清空' : status === 'error' ? '保存失败' : ''),
+        ]),
+      ])
+    }
+
+    function SettingsSection(props) {
+      const subject = props === undefined || props === null ? undefined : props.subject
+      if (subject?.kind !== 'bundle' || subject?.pkg?.name !== PACKAGE_NAME) return null
+      return h(SettingsBody, null)
+    }
+
     return {
-      inject: ['inputTriggers'],
+      inject: ['inputTriggers', 'slots'],
       apply(ctx) {
+        /* The settings section is independent of the MCP trigger source. */
+        ctx.effect(
+          () => ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
+            name: 'plugins.detail.section',
+            id: 'blender-refs.settings',
+            order: 40,
+          }, SettingsSection)),
+          'blender-refs: plugin settings section',
+        )
         const inputTriggers = ctx.get('inputTriggers')
         if (inputTriggers === undefined) return
         /* Pick-time labels keyed by ref; the codec runs at submit, after the rows are gone. */
@@ -336,15 +579,6 @@ window.__ModuleLoader__.load({
             }
             const payload = parsePayload(raw)
             if (payload === undefined) return undefined
-            /* The clear row is an action, not a reference: run it, insert nothing. */
-            if (payload.ref === 'blender:usage-clear') {
-              try {
-                void fetch('/blender-refs/usage/clear', { method: 'POST' }).catch(() => {})
-              } catch {
-                /* ignore */
-              }
-              return undefined
-            }
             /* The offline row carries no reference: picking it only closes the menu. */
             if (payload.ref === 'blender:offline') return undefined
             /* A left click drills a drillable row; Enter selects it. A row that

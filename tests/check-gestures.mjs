@@ -30,6 +30,8 @@ const effects = []
 let source
 const ctx = {
   get: () => ({ registerSource: (s) => { source = s; return () => {} } }),
+  /* The client half also registers a settings section, so it needs a slots service. */
+  slots: { inject: (name, fn) => { fn(); return () => {} }, register: () => ({ dispose() {} }) },
   effect: (fn) => { effects.push(fn()); return () => {} },
 }
 captured.factory(() => ({ createElement: (type, props) => ({ type, props }) })).apply(ctx)

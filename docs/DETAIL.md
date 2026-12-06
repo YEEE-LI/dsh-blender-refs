@@ -50,11 +50,22 @@ each with a count and a timestamp.
 | 最近使用 | most recent first | `recentCount`, default 6 |
 | 最常使用 | count first, then recency | `frequentCount`, default 6 |
 
-Set a count to `0` to hide that section (the cap is 20). A 清空最近/最常使用 row at
-the end of the level deletes the history and disappears with it. A remembered row
-keeps its original payload, so a drillable collection stays drillable; a deleted
-or renamed target simply reports "not found" in the snapshot. The sections are
-hidden while a filter is typed.
+A remembered row keeps its original payload, so a drillable collection stays
+drillable; a deleted or renamed target simply reports "not found" in the
+snapshot. The sections are hidden while a filter is typed.
+
+## Settings page
+
+The bundle registers a section in `plugins.detail.section`, so 插件 → 已安装插件
+→ blender 引用 shows its settings at the bottom of the page. It edits the MCP
+server name, the port, both row caps (0 hides a section) and the `@` menu section
+order, which is a drag-and-drop list; the order is applied by a stable sort that
+pins 当前 first and leaves unknown sections last. It also clears the usage
+history — the in-menu clear row is gone.
+
+Values live in `blender-refs-settings.json` next to the usage history and apply
+immediately: the host keeps them in memory and the config only supplies the
+defaults, so changing the port or a cap does not need a restart.
 
 ## Several references in one message
 

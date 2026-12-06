@@ -2,7 +2,7 @@
  * 最近使用 / 最常使用, driven through the real host handler.
  *
  * The sections live inside the project level (not the root), their row caps come
- * from the plugin config, and a 清空 row clears the history.
+ * from the plugin config, and the settings route clears the history.
  *
  * The tools service is stubbed (the menu only needs a project payload), but the
  * usage file is a real temporary file, so persistence across plugin instances —
@@ -115,7 +115,6 @@ try {
   console.log('=== empty history ===')
   check('root shows only the project', labelsOf(await host.get('')), ['scene.blend'])
   check('project level has no usage sections', sectionsOf(await host.get('project/')).includes('最近使用'), false)
-  check('project level has no clear row', labelsOf(await host.get('project/')).includes('清空最近/最常使用'), false)
 
   console.log('\n=== recording picks ===')
   await host.post({ ref: 'blender:object/Cube', label: 'Cube', payload: payloadFor('blender:object/Cube'), icon: 'outliner_ob_mesh' })
@@ -133,7 +132,6 @@ try {
   check('count shown in the description', cube.description, '最常用 · 用过 2 次')
   check('icon token carried through', cube.blenderIcon, 'outliner_ob_mesh')
   check('collections still follow the usage', labelsOf(project).includes('Props'), true)
-  check('clear row is offered', labelsOf(project).includes('清空最近/最常使用'), true)
   check('typing hides the usage sections', sectionsOf(await host.get('project/Cu')).includes('最近使用'), false)
 
   console.log('\n=== configured row caps ===')
@@ -141,6 +139,29 @@ try {
   const capped = await small.get('project/')
   check('recentCount caps the section', labelsOf(capped).filter((_, i) => sectionsOf(capped)[i] === '最近使用'), ['Cube'])
   check('frequentCount 0 hides the section', sectionsOf(capped).includes('最常使用'), false)
+
+  console.log('\n=== settings route ===')
+  const settingsHost = makeHost(usageFile)
+  const defaults = (await settingsHost.call('GET', '/settings')).body
+  check('GET exposes the fields', Object.keys(defaults).sort(), ['frequentCount', 'port', 'recentCount', 'sectionOrder', 'sections', 'serverName'])
+  check('default section order', defaults.sectionOrder, ['最近使用', '最常使用', '集合', '合成', '物体', '材质'])
+  check('defaults shown to the page', [defaults.serverName, defaults.port, defaults.recentCount, defaults.frequentCount], ['blender', 9876, 6, 6])
+  const saved = (await settingsHost.call('POST', '/settings', {
+    recentCount: 1,
+    frequentCount: 1,
+    sectionOrder: ['最常使用', '最近使用', '集合', '合成', '物体', '材质'],
+  })).body
+  check('settings saved', [saved.recentCount, saved.frequentCount], [1, 1])
+  check('serverName kept when not patched', saved.serverName, 'blender')
+  const cappedProject = await settingsHost.get('project/')
+  check('counts apply without restart', labelsOf(cappedProject).filter((_, i) => sectionsOf(cappedProject)[i] === '最近使用'), ['Cube'])
+  const reordered = await settingsHost.get('project/')
+  check('saved order applies immediately', [...new Set(sectionsOf(reordered))], ['当前', '最常使用', '最近使用', '集合'])
+  check('settings persist across a reload', (await makeHost(usageFile).call('GET', '/settings')).body.recentCount, 1)
+  const renamed = (await settingsHost.call('POST', '/settings', { serverName: 'blender52' })).body
+  check('a server the manager does not know falls back to the offline row',
+    labelsOf(await settingsHost.get('project/')), ['Blender 未连接'])
+  await settingsHost.call('POST', '/settings', { serverName: renamed.serverName === 'blender52' ? 'blender' : 'blender' })
 
   console.log('\n=== persistence and clearing ===')
   const stored = JSON.parse(await readFile(usageFile, 'utf8'))
@@ -150,7 +171,6 @@ try {
   check('history emptied on disk', JSON.parse(await readFile(usageFile, 'utf8')), {})
   const after = await host.get('project/')
   check('sections gone after clearing', sectionsOf(after).includes('最近使用'), false)
-  check('clear row gone after clearing', labelsOf(after).includes('清空最近/最常使用'), false)
 
   console.log('\n=== invalid writes are refused ===')
   check('missing fields -> 400', (await host.post({ ref: 'x' })).status, 400)

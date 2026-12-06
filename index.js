@@ -95,6 +95,78 @@ const USAGE_MAX_ENTRIES = 200
 const USAGE_RECENT = 6
 const USAGE_FREQUENT = 6
 
+/** Settings the in-app page can change, stored beside the usage history. */
+const SETTINGS_FILE_NAME = 'blender-refs-settings.json'
+
+/** `@` menu section order used until the user drags a different one. */
+const SECTION_LABELS = [
+  { name: '最近使用', label: '最近使用' },
+  { name: '最常使用', label: '最常使用' },
+  { name: '集合', label: '集合' },
+  { name: '合成', label: '合成' },
+  { name: '物体', label: '未归类物体' },
+  { name: '材质', label: '材质' },
+]
+const DEFAULT_SECTION_ORDER = SECTION_LABELS.map(section => section.name)
+
+/** The row that names the level itself, always drawn first. */
+const PINNED_SECTION = '当前'
+
+/**
+ * Read one JSON object; anything unreadable reads as undefined.
+ * @param path - file path.
+ * @returns the parsed object, or undefined.
+ */
+async function readJsonFile(path) {
+  try {
+    const raw = await readFile(path, 'utf8')
+    const parsed = JSON.parse(raw)
+    return parsed !== null && typeof parsed === 'object' ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Keep only known settings with usable values.
+ * @param value - stored or patched settings.
+ * @param base - values to keep when a field is absent or invalid.
+ * @returns a complete settings object.
+ */
+function normalizeSettings(value, base) {
+  const clampCount = (raw, fallback) => {
+    const number = Number(raw)
+    return Number.isInteger(number) && number >= 0 ? Math.min(number, 20) : fallback
+  }
+  const port = Number(value?.port)
+  const serverName = typeof value?.serverName === 'string' ? value.serverName.trim() : ''
+  const order = Array.isArray(value?.sectionOrder)
+    ? value.sectionOrder.filter(name => typeof name === 'string' && name.length > 0)
+    : []
+  return {
+    serverName: serverName.length > 0 ? serverName : base.serverName,
+    port: Number.isInteger(port) && port > 0 && port < 65536 ? port : base.port,
+    recentCount: clampCount(value?.recentCount, base.recentCount),
+    frequentCount: clampCount(value?.frequentCount, base.frequentCount),
+    sectionOrder: order.length > 0 ? order : [...base.sectionOrder],
+  }
+}
+
+/**
+ * Sort menu rows by the configured section order.
+ *
+ * The sort is stable, so rows inside one section keep the order the host built
+ * them in; a section the user never saw falls to the end.
+ * @param rows - menu candidates.
+ * @param order - section names, highest priority first.
+ * @returns the same rows, reordered.
+ */
+function bySectionOrder(rows, order) {
+  const rank = new Map(order.map((name, index) => [name, index]))
+  const of = row => (row?.section === PINNED_SECTION ? -1 : (rank.get(row?.section) ?? order.length))
+  return [...rows].sort((a, b) => of(a) - of(b))
+}
+
 /**
  * Where the usage history lives: the calling profile when the host exposes one,
  * else the harness home, so a restart or a changed Web port does not reset it.
@@ -200,34 +272,67 @@ function usageRows(usage, limits = {}) {
  * @param config - optional `serverName` naming the MCP server (default `blender`).
  */
 export function apply(ctx, config = {}) {
-  const serverName = typeof config.serverName === 'string' && config.serverName.length > 0
+  const configuredServerName = typeof config.serverName === 'string' && config.serverName.length > 0
     ? config.serverName
     : 'blender'
-  const toolName = `mcp__${serverName}__execute_blender_code`
-  const port = Number.isInteger(config.port) && config.port > 0 ? config.port : DEFAULT_PORT
+  const configuredPort = Number.isInteger(config.port) && config.port > 0 ? config.port : DEFAULT_PORT
   /* Display caps for the two usage sections; 0 hides one. */
-  const recentCount = Number.isInteger(config.recentCount) && config.recentCount >= 0
+  const configuredRecent = Number.isInteger(config.recentCount) && config.recentCount >= 0
     ? Math.min(config.recentCount, 20)
     : USAGE_RECENT
-  const frequentCount = Number.isInteger(config.frequentCount) && config.frequentCount >= 0
+  const configuredFrequent = Number.isInteger(config.frequentCount) && config.frequentCount >= 0
     ? Math.min(config.frequentCount, 20)
     : USAGE_FREQUENT
+  /* Live settings: the config supplies defaults, the settings page overrides
+     them, and a change applies without restarting the plugin. */
+  const settings = {
+    serverName: configuredServerName,
+    port: configuredPort,
+    recentCount: configuredRecent,
+    frequentCount: configuredFrequent,
+    sectionOrder: [...DEFAULT_SECTION_ORDER],
+  }
   const cache = new Map()
   const usageFile = usagePath(config)
+  const settingsFile = `${usageFile.replace(/[\\/][^\\/]+$/, '')}/${SETTINGS_FILE_NAME}`
+  let settingsLoaded = false
   let seq = 0
+
+  /**
+   * Apply the persisted settings once per activation.
+   * @returns nothing.
+   */
+  async function ensureSettings() {
+    if (settingsLoaded) return
+    settingsLoaded = true
+    const stored = await readJsonFile(settingsFile)
+    if (stored !== undefined) Object.assign(settings, normalizeSettings(stored, settings))
+  }
+
+  /**
+   * Persist and apply one settings patch.
+   * @param patch - partial settings from the browser.
+   * @returns the applied settings.
+   */
+  async function saveSettings(patch) {
+    const next = normalizeSettings({ ...settings, ...patch }, settings)
+    Object.assign(settings, next)
+    cache.clear()
+    try {
+      await writeFile(settingsFile, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    } catch {
+      /* a read-only profile keeps the in-memory values */
+    }
+    return next
+  }
 
   /**
    * Read the usage history; a missing or unreadable file is empty history.
    * @returns `{ [ref]: entry }`.
    */
   async function loadUsage() {
-    try {
-      const raw = await readFile(usageFile, 'utf8')
-      const parsed = JSON.parse(raw)
-      return parsed !== null && typeof parsed === 'object' ? parsed : {}
-    } catch {
-      return {}
-    }
+    const parsed = await readJsonFile(usageFile)
+    return parsed !== undefined ? parsed : {}
   }
 
   /**
@@ -295,7 +400,7 @@ export function apply(ctx, config = {}) {
       calls: [{
         type: 'tool-call',
         id: `blender-refs-${++seq}`,
-        name: toolName,
+        name: `mcp__${settings.serverName}__execute_blender_code`,
         arguments: JSON.stringify({ code }),
       }],
     })
@@ -345,7 +450,7 @@ export function apply(ctx, config = {}) {
     } catch {
       return { connected: false, state: 'unknown' }
     }
-    const view = Array.isArray(views) ? views.find(item => item?.name === serverName) : undefined
+    const view = Array.isArray(views) ? views.find(item => item?.name === settings.serverName) : undefined
     if (view === undefined) return { connected: false, state: 'not-configured' }
     const state = view.status?.state ?? 'unknown'
     return { connected: state === 'connected', state }
@@ -357,6 +462,16 @@ export function apply(ctx, config = {}) {
    * @returns menu candidates.
    */
   async function candidatesFor(raw) {
+    await ensureSettings()
+    return bySectionOrder(await buildCandidates(raw), settings.sectionOrder)
+  }
+
+  /**
+   * Build one menu level before the configured section order is applied.
+   * @param raw - the live query text after `@`.
+   * @returns menu candidates.
+   */
+  async function buildCandidates(raw) {
     const scope = resolveScope(raw)
     if (scope === null) {
       const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
@@ -375,7 +490,7 @@ export function apply(ctx, config = {}) {
       const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
       /* Usage lives inside the project level, and only while nothing is typed. */
       const usage = rest === ''
-        ? usageRows(await loadUsage(), { recent: recentCount, frequent: frequentCount })
+        ? usageRows(await loadUsage(), { recent: settings.recentCount, frequent: settings.frequentCount })
         : [[], []]
       return projectScopeCandidates(data, rest.toLowerCase(), [...usage[0], ...usage[1]])
     }
@@ -445,6 +560,24 @@ export function apply(ctx, config = {}) {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const path = url.pathname.slice(ROUTE.length) || '/'
+      await ensureSettings()
+      if (path === '/settings') {
+        if (req.method === 'GET') {
+          send(res, 200, { ...settings, sections: SECTION_LABELS })
+          return
+        }
+        if (req.method !== 'POST') {
+          send(res, 405, { error: 'method not allowed' })
+          return
+        }
+        const patch = await readJsonBody(req)
+        if (patch === null || typeof patch !== 'object') {
+          send(res, 400, { error: 'invalid settings' })
+          return
+        }
+        send(res, 200, { ...await saveSettings(patch), sections: SECTION_LABELS })
+        return
+      }
       if (path === '/used') {
         if (req.method !== 'POST') {
           send(res, 405, { error: 'method not allowed' })
@@ -478,14 +611,14 @@ export function apply(ctx, config = {}) {
         return
       }
       if (path === '/health') {
-        const reachable = await runCached('reachable', () => probePort(port, PORT_PROBE_MS))
+        const reachable = await runCached('reachable', () => probePort(settings.port, PORT_PROBE_MS))
         send(res, 200, {
           ok: true,
-          server: serverName,
+          server: settings.serverName,
           generation: 4,
           features: ['tree', 'geonodes', 'compositor'],
           mcp: connectionState(),
-          blender: { port, reachable },
+          blender: { port: settings.port, reachable },
         })
         return
       }
@@ -496,7 +629,7 @@ export function apply(ctx, config = {}) {
           send(res, 200, { candidates: offlineCandidates(link), offline: true, state: link.state })
           return
         }
-        const reachable = await runCached('reachable', () => probePort(port, PORT_PROBE_MS))
+        const reachable = await runCached('reachable', () => probePort(settings.port, PORT_PROBE_MS))
         if (!reachable) {
           send(res, 200, { candidates: offlineCandidates({ connected: false, state: 'blender-closed' }), offline: true, state: 'blender-closed' })
           return
@@ -1023,16 +1156,6 @@ function projectScopeCandidates(data, filter, usage = []) {
       ref: 'blender:materials',
       clipboard: '@blender/materials',
       drill: 'materials/',
-    }))
-  }
-  if (usage.length > 0) {
-    rows.push(row({
-      name: '清空最近/最常使用',
-      section: '设置',
-      description: '删除本机的使用记录 · 回车执行',
-      icon: 'file',
-      ref: 'blender:usage-clear',
-      clipboard: '@blender:usage-clear',
     }))
   }
   return rows

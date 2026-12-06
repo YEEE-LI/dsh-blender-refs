@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-blender-refs",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Hierarchical @blender references for DeepSeek Harness: browse the live Blender scene and cite objects, collections, materials and geometry nodes.",
   "private": true,
   "type": "module",
