@@ -138,6 +138,10 @@ check('typing filters the effect list', labelsOf(await getModern('compositor/Sc'
 check('no match keeps the self row', labelsOf(await getModern('compositor/zz')), ['合成'])
 check('a known name without separator walks up', labelsOf(await getModern('compositor/Scene Effect')), ['合成', 'Scene Effect', '第二层'])
 check('drilling into an effect shows its nodes', labelsOf(await getModern('compositor/Scene Effect/')), ['Scene Effect', 'Group Output'])
+/* Filtering inside an effect must stay inside it: the text is not a backspace. */
+check('filtering inside an effect keeps its nodes', labelsOf(await getModern('compositor/Scene Effect/gr')), ['Scene Effect', 'Group Output'])
+check('a filter with no match keeps the effect row', labelsOf(await getModern('compositor/Scene Effect/zz')), ['Scene Effect'])
+check('a bare effect name still walks up', labelsOf(await getModern('compositor/Scene Effect')), ['合成', 'Scene Effect', '第二层'])
 check('effect node ref uses the tree', JSON.parse((await getModern('compositor/Scene Effect/')).candidates[1].value).ref, 'blender:node/compositor:Scene Compositor/Group Output')
 
 console.log(failures === 0 ? '\nall good' : `\n${failures} failure(s)`)

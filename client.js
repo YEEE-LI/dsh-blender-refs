@@ -298,6 +298,7 @@ window.__ModuleLoader__.load({
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(patch),
           })
+          if (!response.ok) throw new Error(String(response.status))
           setSettings(await response.json())
           setStatus('saved')
         } catch {
@@ -461,22 +462,27 @@ window.__ModuleLoader__.load({
 
     function SettingsSection(props) {
       const subject = props === undefined || props === null ? undefined : props.subject
-      if (subject?.kind !== 'bundle' || subject?.pkg?.name !== PACKAGE_NAME) return null
+      if (subject?.pkg?.name !== PACKAGE_NAME) return null
       return h(SettingsBody, null)
     }
 
     return {
-      inject: ['inputTriggers', 'slots'],
+      inject: ['inputTriggers'],
       apply(ctx) {
-        /* The settings section is independent of the MCP trigger source. */
-        ctx.effect(
-          () => ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
-            name: 'plugins.detail.section',
-            id: 'blender-refs.settings',
-            order: 40,
-          }, SettingsSection)),
-          'blender-refs: plugin settings section',
-        )
+        /* The settings section is independent of the MCP trigger source; the
+           slots service is looked up rather than injected so its absence cannot
+           keep the @ menu from registering. */
+        const slots = ctx.get('slots')
+        if (slots !== undefined) {
+          ctx.effect(
+            () => slots.inject('plugins.detail.section', () => slots.register({
+              name: 'plugins.detail.section',
+              id: 'blender-refs.settings',
+              order: 40,
+            }, SettingsSection)),
+            'blender-refs: plugin settings section',
+          )
+        }
         const inputTriggers = ctx.get('inputTriggers')
         if (inputTriggers === undefined) return
         /* Pick-time labels keyed by ref; the codec runs at submit, after the rows are gone. */
@@ -554,6 +560,11 @@ window.__ModuleLoader__.load({
             if (result !== null && typeof result === 'object' && typeof result.favorite === 'boolean') {
               paintStar(star, result.favorite)
             }
+            if (result?.reason === 'limit') {
+              star.title = `收藏已满（最多 ${result.max} 个），先取消一个`
+            } else if (result?.reason === 'disabled') {
+              star.title = '收藏已在设置里关闭（上限 0）'
+            }
             notifyLexicon()
           } catch {
             paintStar(star, wasFavorite)
@@ -578,6 +589,7 @@ window.__ModuleLoader__.load({
           star.setAttribute('data-favorite', favorite ? 'true' : 'false')
           star.setAttribute('role', 'button')
           star.setAttribute('aria-label', favorite ? '取消收藏' : '收藏')
+          star.title = favorite ? '取消收藏' : '收藏'
           const style = star.style
           style.flex = 'none'
           style.marginLeft = '8px'
@@ -606,6 +618,11 @@ window.__ModuleLoader__.load({
           if (starRows.length === 0) return
           if (typeof document?.querySelectorAll !== 'function') return
           const options = document.querySelectorAll('[role="option"]')
+          if (options.length === 0) {
+            /* The menu closed: stop walking the DOM until the next fetch. */
+            starRows = []
+            return
+          }
           const prefix = 'dsh-slash-option-blender-'
           for (const option of options) {
             const id = option.id
@@ -614,6 +631,11 @@ window.__ModuleLoader__.load({
             const index = Number(id.slice(prefix.length))
             const row = starRows[index]
             if (row === undefined) continue
+            /* New results may be in flight while old rows are still on screen;
+               a label mismatch means this row is not that candidate yet. */
+            const label = String(row.label ?? row.name ?? '')
+            const text = typeof option.textContent === 'string' ? option.textContent : ''
+            if (label.length > 0 && text.length > 0 && !text.includes(label)) continue
             const star = makeStar(row)
             if (star === undefined) continue
             option.appendChild(star)

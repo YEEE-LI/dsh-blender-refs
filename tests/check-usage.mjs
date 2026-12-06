@@ -11,7 +11,7 @@
  * usage: node tests/check-usage.mjs
  */
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -39,9 +39,9 @@ const fakeConnect = () => {
 
 /* The module's imports are stripped with the source, so inject the two the usage
    history needs; everything else is a pure function. */
-const api = new Function('connect', 'readFile', 'writeFile', `${stripped}
+const api = new Function('connect', 'readFile', 'writeFile', 'rename', `${stripped}
   return { apply }
-`)(fakeConnect, readFile, writeFile)
+`)(fakeConnect, readFile, writeFile, rename)
 
 /**
  * A fresh plugin instance over one usage file.
@@ -77,6 +77,7 @@ const makeHost = (usageFile, config = {}, holder = { current: PROJECT }) => {
     const req = {
       method,
       url: `/blender-refs${path}`,
+      headers: { 'content-type': 'application/json', host: '127.0.0.1:1', ...(body === undefined ? {} : {}) },
       async *[Symbol.asyncIterator]() { for (const chunk of chunks) yield chunk },
     }
     let status = 200
@@ -87,6 +88,20 @@ const makeHost = (usageFile, config = {}, holder = { current: PROJECT }) => {
     handler(req, res)
   })
   return {
+    raw: (method, path, body, headers) => {
+      const chunks = body === undefined ? [] : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))]
+      return new Promise((resolve) => {
+        const req = {
+          method,
+          url: `/blender-refs${path}`,
+          headers,
+          async *[Symbol.asyncIterator]() { for (const chunk of chunks) yield chunk },
+        }
+        let status = 200
+        const res = { writeHead: (code) => { status = code }, end: (text) => resolve({ status, body: text === '' ? undefined : JSON.parse(text) }) }
+        handler(req, res)
+      })
+    },
     get: query => call('GET', `/candidates?q=${encodeURIComponent(query)}`),
     post: body => call('POST', '/used', body),
     clear: () => call('POST', '/usage/clear'),
@@ -107,6 +122,7 @@ const payloadFor = (ref, extra = {}) => JSON.stringify({ ref, clipboard: `@${ref
 
 const dir = await mkdtemp(join(tmpdir(), 'dsh-blender-refs-usage-'))
 const favDir = await mkdtemp(join(tmpdir(), 'dsh-blender-refs-fav-'))
+const edgeDir = await mkdtemp(join(tmpdir(), 'dsh-blender-refs-edge-'))
 const usageFile = join(dir, 'usage.json')
 
 try {
@@ -200,6 +216,31 @@ try {
   const after = await host.get('project/')
   check('sections gone after clearing', sectionsOf(after).includes('最近使用'), false)
 
+  console.log('\n=== concurrent writes, cross-site posts, favorite cap ===')
+  const edgeFile = join(edgeDir, 'usage.json')
+  const edge = makeHost(edgeFile, { maxFavorites: 2 })
+  await edge.get('project/')
+  await Promise.all([
+    edge.call('POST', '/favorite', { ref: 'blender:object/A', label: 'A', payload: payloadFor('blender:object/A') }),
+    edge.call('POST', '/favorite', { ref: 'blender:object/B', label: 'B', payload: payloadFor('blender:object/B') }),
+  ])
+  const edgeStored = JSON.parse(await readFile(edgeFile, 'utf8'))
+  const edgeFavorites = edgeStored.projects['C:/blender/scene.blend'].favorites.map(item => item.ref).sort()
+  check('two parallel picks both land', edgeFavorites, ['blender:object/A', 'blender:object/B'])
+  check('the file is never left half-written', edgeStored.version, 2)
+
+  const third = await edge.call('POST', '/favorite', { ref: 'blender:object/C', label: 'C', payload: payloadFor('blender:object/C') })
+  check('a full list refuses instead of evicting', [third.body.favorite, third.body.reason, third.body.count], [false, 'limit', 2])
+  const afterThird = JSON.parse(await readFile(edgeFile, 'utf8'))
+  check('the old favorites survive', afterThird.projects['C:/blender/scene.blend'].favorites.map(item => item.ref).sort(), ['blender:object/A', 'blender:object/B'])
+
+  const plain = await edge.raw('POST', '/used', JSON.stringify({ ref: 'blender:object/X', label: 'X', payload: payloadFor('blender:object/X') }), { 'content-type': 'text/plain', host: '127.0.0.1:1' })
+  check('text/plain is refused', plain.status, 415)
+  const crossSite = await edge.raw('POST', '/settings', JSON.stringify({ port: 1 }), { 'content-type': 'application/json', host: '127.0.0.1:1', origin: 'https://evil.example' })
+  check('a cross-site origin is refused', crossSite.status, 415)
+  const sameSite = await edge.raw('POST', '/settings', JSON.stringify({ recentCount: 2 }), { 'content-type': 'application/json', host: '127.0.0.1:1', origin: 'http://127.0.0.1:1' })
+  check('our own page is allowed', sameSite.status, 200)
+
   console.log('\n=== invalid writes are refused ===')
   check('missing fields -> 400', (await host.post({ ref: 'x' })).status, 400)
   check('GET on clear -> 405', (await host.call('GET', '/usage/clear')).status, 405)
@@ -209,4 +250,5 @@ try {
 } finally {
   await rm(dir, { recursive: true, force: true })
   await rm(favDir, { recursive: true, force: true }).catch(() => {})
+  await rm(edgeDir, { recursive: true, force: true }).catch(() => {})
 }

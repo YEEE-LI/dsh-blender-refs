@@ -20,9 +20,9 @@ new Function(clientSource)()
 
 let source
 captured.factory(() => ({ createElement: (type, props) => ({ type, props }) })).apply({
-  get: () => ({ registerSource: s => { source = s; return () => {} } }),
-  /* The client half also registers a settings section, so it needs a slots service. */
-  slots: { inject: (name, fn) => { fn(); return () => {} }, register: () => ({ dispose() {} }) },
+  get: (name) => (name === 'slots'
+    ? { inject: (n, fn) => { fn(); return () => {} }, register: () => ({ dispose() {} }) }
+    : { registerSource: s => { source = s; return () => {} } }),
   effect: fn => { fn(); return () => {} },
 })
 

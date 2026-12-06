@@ -17,7 +17,7 @@
  */
 
 import { connect } from 'node:net'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 
 /** Route prefix served by this bundle. */
 const ROUTE = '/blender-refs'
@@ -97,6 +97,9 @@ const USAGE_FREQUENT = 3
 
 /** Favorites shown in the 收藏 section by default. */
 const USAGE_FAVORITES = 3
+
+/** Project buckets kept in the library file; the oldest drop out. */
+const MAX_PROJECT_BUCKETS = 50
 
 /** Settings the in-app page can change, stored beside the usage history. */
 const SETTINGS_FILE_NAME = 'blender-refs-settings.json'
@@ -360,8 +363,13 @@ export function apply(ctx, config = {}) {
   }
   const cache = new Map()
   const libraryFile = usagePath(config)
-  const settingsFile = `${libraryFile.replace(/[\\/][^\\/]+$/, '')}/${SETTINGS_FILE_NAME}`
+  const librarySlash = Math.max(libraryFile.lastIndexOf('/'), libraryFile.lastIndexOf('\\'))
+  const libraryDir = librarySlash > 0 ? libraryFile.slice(0, librarySlash) : '.'
+  const settingsFile = `${libraryDir}/${SETTINGS_FILE_NAME}`
   let settingsLoaded = false
+  /* In-memory library; mutations are synchronous and persist afterwards. */
+  let libraryCache
+  let libraryWrites = Promise.resolve()
   /* Absolute .blend path of the project the menu last read, the library key. */
   let currentProjectPath = ''
   let seq = 0
@@ -397,15 +405,19 @@ export function apply(ctx, config = {}) {
   /**
    * Read the per-project library: usage history and favorites, keyed by the
    * absolute `.blend` path so each project keeps its own lists.
+   *
+   * The object is cached and mutated in place, so a write never depends on a
+   * second read: two picks at once cannot lose each other's entry.
    * @returns `{ version, projects }`.
    */
   async function loadLibrary() {
+    if (libraryCache !== undefined) return libraryCache
     const parsed = await readJsonFile(libraryFile)
-    if (parsed !== undefined && parsed.version === 2
-      && parsed.projects !== null && typeof parsed.projects === 'object') {
-      return parsed
-    }
-    return { version: 2, projects: {} }
+    libraryCache = parsed !== undefined && parsed.version === 2
+      && parsed.projects !== null && typeof parsed.projects === 'object'
+      ? parsed
+      : { version: 2, projects: {} }
+    return libraryCache
   }
 
   /**
@@ -426,16 +438,41 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * Persist the library; a read-only profile keeps the in-memory state.
-   * @param library - the library to write.
+   * Persist the cached library.
+   *
+   * Writes are serialized and land through a temporary file, so a crash
+   * mid-write cannot leave truncated JSON behind — that used to silently wipe
+   * the whole history on the next read.
+   * @returns the queued write.
+   */
+  function persistLibrary() {
+    const payload = `${JSON.stringify(libraryCache, null, 2)}\n`
+    libraryWrites = libraryWrites.then(async () => {
+      const temporary = `${libraryFile}.tmp`
+      try {
+        await writeFile(temporary, payload, 'utf8')
+        await rename(temporary, libraryFile)
+      } catch {
+        /* a read-only profile keeps the in-memory state */
+      }
+    }).catch(() => {})
+    return libraryWrites
+  }
+
+  /**
+   * Keep the newest project buckets; an old project drops out rather than
+   * growing the file forever.
    * @returns nothing.
    */
-  async function writeLibrary(library) {
-    try {
-      await writeFile(libraryFile, `${JSON.stringify(library, null, 2)}\n`, 'utf8')
-    } catch {
-      /* a read-only profile must not break the pick */
-    }
+  function pruneProjects() {
+    const keys = Object.keys(libraryCache.projects)
+    if (keys.length <= MAX_PROJECT_BUCKETS) return
+    const newest = keys
+      .sort((a, b) => (libraryCache.projects[b]?.updatedAt ?? 0) - (libraryCache.projects[a]?.updatedAt ?? 0))
+      .slice(0, MAX_PROJECT_BUCKETS)
+    const kept = {}
+    for (const key of newest) kept[key] = libraryCache.projects[key]
+    libraryCache.projects = kept
   }
 
   /**
@@ -461,8 +498,10 @@ export function apply(ctx, config = {}) {
       .slice(0, USAGE_MAX_ENTRIES)
     bucket.usage = {}
     for (const item of kept) bucket.usage[item.ref] = item
+    bucket.updatedAt = Date.now()
     library.projects[currentProjectPath] = bucket
-    await writeLibrary(library)
+    pruneProjects()
+    await persistLibrary()
   }
 
   /**
@@ -475,10 +514,15 @@ export function apply(ctx, config = {}) {
     const library = await loadLibrary()
     const bucket = bucketOf(library, currentProjectPath)
     const existing = bucket.favorites.findIndex(item => item?.ref === entry.ref)
-    let favorite
+    let favorite = false
     if (existing >= 0) {
       bucket.favorites.splice(existing, 1)
-      favorite = false
+    } else if (settings.maxFavorites === 0) {
+      return { favorite: false, reason: 'disabled', count: bucket.favorites.length, max: 0 }
+    } else if (bucket.favorites.length >= settings.maxFavorites) {
+      /* Refuse instead of silently dropping the oldest: the user cannot see
+         which star would go out. */
+      return { favorite: false, reason: 'limit', count: bucket.favorites.length, max: settings.maxFavorites }
     } else {
       bucket.favorites.unshift({
         ref: entry.ref,
@@ -487,11 +531,12 @@ export function apply(ctx, config = {}) {
         ...(typeof entry.icon === 'string' && entry.icon.length > 0 ? { icon: entry.icon } : {}),
         addedAt: Date.now(),
       })
-      bucket.favorites = bucket.favorites.slice(0, settings.maxFavorites)
       favorite = true
     }
+    bucket.updatedAt = Date.now()
     library.projects[currentProjectPath] = bucket
-    await writeLibrary(library)
+    pruneProjects()
+    await persistLibrary()
     return { favorite, count: bucket.favorites.length }
   }
 
@@ -503,8 +548,9 @@ export function apply(ctx, config = {}) {
     const library = await loadLibrary()
     const bucket = bucketOf(library, currentProjectPath)
     bucket.usage = {}
+    bucket.updatedAt = Date.now()
     library.projects[currentProjectPath] = bucket
-    await writeLibrary(library)
+    await persistLibrary()
   }
 
   /**
@@ -704,8 +750,9 @@ export function apply(ctx, config = {}) {
       if (name === '' || !effects.some(effect => effect.n === name)) {
         return compositorEffectCandidates(project, tail.toLowerCase())
       }
-      /* A known name without its separator is a backspace out of that effect. */
-      if (!raw.endsWith('/')) return compositorEffectCandidates(project, '')
+      /* Only a bare name is a backspace out of that effect; `.../Effect/blur`
+         is a filter on its nodes and must not bounce back to the list. */
+      if (rest === '' && !raw.endsWith('/')) return compositorEffectCandidates(project, '')
       const data = await runCached(
         `compositor:${name}`,
         () => runPython(buildCompositorPython(name), undefined, LIST_DEADLINE_MS),
@@ -735,6 +782,26 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * Whether a write request came from this page as JSON.
+   *
+   * A cross-site form can post `text/plain` without a preflight, so the type and
+   * the origin are both checked before anything is mutated.
+   * @param req - Node request.
+   * @returns true when the request may change state.
+   */
+  function writeAllowed(req) {
+    const type = String(req.headers?.['content-type'] ?? '').toLowerCase()
+    if (!type.startsWith('application/json')) return false
+    const origin = req.headers?.origin
+    if (typeof origin !== 'string' || origin.length === 0) return true
+    try {
+      return new URL(origin).host === String(req.headers?.host ?? '')
+    } catch {
+      return false
+    }
+  }
+
+  /**
    * Answer one route.
    * @param req - Node request.
    * @param res - Node response.
@@ -743,6 +810,10 @@ export function apply(ctx, config = {}) {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const path = url.pathname.slice(ROUTE.length) || '/'
+      if (req.method === 'POST' && !writeAllowed(req)) {
+        send(res, 415, { error: 'expected an application/json request from this page' })
+        return
+      }
       await ensureSettings()
       if (path === '/settings') {
         if (req.method === 'GET') {
