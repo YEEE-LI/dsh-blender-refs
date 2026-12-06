@@ -102,7 +102,7 @@ git clone https://github.com/YEEE-LI/dsh-blender-refs.git
 - 每一层的第一行是**「当前」**：点它就是引用整个集合 / 物体 / 材质，不再往下钻。
 - **收藏 / 最近使用 / 最常使用**：在**项目**层里（`@` → Tab 进项目），当前行下面三组，默认各 3 条。
   **按 `.blend` 项目分别记录**：换一个工程文件就是另一套记录。
-- 每一行最右边有个小星星：灰色 `☆` 点一下变黄色 `★` 即收藏，再点取消；点星星不会插入引用。
+- 每一行最右边有个小星星（悬停「进入目录」时也不会被挤走）：灰色 `☆` 点一下变黄色 `★` 即收藏，再点取消；点星星不会插入引用。
   数据存在 `~/.dsh/blender-refs-usage.json`（`libraryFile` 可覆盖），重启 DSH、换端口都不丢。
 
 ### 设置
@@ -174,7 +174,8 @@ node tests/check-gestures.mjs    # 手势 → 下钻/选中，面包屑，清理
 node tests/check-scopes.mjs      # 作用域解析 + 层内过滤 + 退格
 node tests/check-mentions.mjs    # 含 ) ] % 换行的名字的转义往返
 node tests/check-compositor.mjs  # 合成器两种形态（5.3 栈 / 5.0-5.2 单树）
-node tests/check-usage.mjs       # 最近/最常使用：排序、持续化、坏数据
+node tests/check-usage.mjs       # 收藏/最近/最常：排序、按项目隔离、坏数据
+node tests/check-stars.mjs       # 每行的星标：位置、点亮、不触发插入
 node tests/check-multi.mjs       # 多引用合并、24 条上限、并发上限
 ```
 

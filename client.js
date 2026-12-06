@@ -492,12 +492,20 @@ window.__ModuleLoader__.load({
            else) and then pressing Enter within the window must still read as a
            keyboard pick. */
         /* ------------------------------------------------------------------
-         * 收藏: every row carries a small star at its right edge. The row
-         * itself is rendered by the input-trigger plugin, so the star is a
-         * React node placed in the (right-aligned) description slot and a
-         * capture-phase handler keeps that click away from the row's pick.
+         * 收藏: every row ends with a star at its far right.
+         *
+         * The row is rendered by the input-trigger plugin and its trailing
+         * area (the 进入目录 hint) sits between the description and the edge,
+         * so a React node inside `description` slides left when that hint
+         * appears. Instead the star is appended to the row element itself,
+         * after the hint: the layout keeps it at the right edge, and the hint
+         * grows to its left.
          * ---------------------------------------------------------------- */
         const lexiconListeners = new Set()
+        /* The rows of the latest fetch, indexed the way the menu indexes them. */
+        let starRows = []
+        let starFrame = 0
+        let starObserver
 
         /**
          * Re-pull the menu after a favorite changed: the source's lexicon
@@ -518,45 +526,17 @@ window.__ModuleLoader__.load({
           star.textContent = favorite ? '★' : '☆'
           star.setAttribute('data-favorite', favorite ? 'true' : 'false')
           star.style.color = favorite ? '#f5b301' : 'currentColor'
-          star.style.opacity = favorite ? '1' : '0.35'
+          star.style.opacity = favorite ? '1' : '0.4'
         }
 
-        /** Add the star to one candidate row. */
-        function decorateStar(row) {
-          if (row === null || typeof row !== 'object' || typeof row.value !== 'string') return row
-          const parsed = parsePayload(row.value)
-          if (parsed === undefined || typeof parsed.ref !== 'string' || parsed.ref.length === 0) return row
-          if (parsed.ref === 'blender:offline') return row
-          const favorite = row.favorite === true
-          const star = h('span', {
-            key: 'star',
-            role: 'button',
-            'aria-label': favorite ? '取消收藏' : '收藏',
-            'data-blender-star': parsed.ref,
-            'data-blender-label': row.label ?? row.name ?? '',
-            'data-blender-payload': row.value,
-            'data-blender-icon': typeof row.blenderIcon === 'string' ? row.blenderIcon : '',
-            'data-favorite': favorite ? 'true' : 'false',
-            style: {
-              display: 'inline-block',
-              marginLeft: 8,
-              cursor: 'pointer',
-              fontSize: 13,
-              lineHeight: '16px',
-              color: favorite ? '#f5b301' : 'currentColor',
-              opacity: favorite ? 1 : 0.35,
-            },
-          }, favorite ? '★' : '☆')
-          const text = row.description === undefined || row.description === null ? '' : row.description
-          return { ...row, description: h('span', null, [text, star]) }
-        }
-
-        /** Toggle one favorite from a star press. */
+        /**
+         * Toggle one favorite from its star element.
+         * @param star - the star span.
+         */
         async function toggleStar(star) {
           const ref = star.getAttribute('data-blender-star')
           if (typeof ref !== 'string' || ref.length === 0) return
           const wasFavorite = star.getAttribute('data-favorite') === 'true'
-          const icon = star.getAttribute('data-blender-icon') ?? ''
           paintStar(star, !wasFavorite)
           try {
             const response = await fetch('/blender-refs/favorite', {
@@ -567,7 +547,7 @@ window.__ModuleLoader__.load({
                 ref,
                 label: star.getAttribute('data-blender-label') ?? ref,
                 payload: star.getAttribute('data-blender-payload') ?? '{}',
-                ...(icon.length > 0 ? { icon } : {}),
+                ...(star.getAttribute('data-blender-icon') ? { icon: star.getAttribute('data-blender-icon') } : {}),
               }),
             })
             const result = await response.json()
@@ -581,18 +561,79 @@ window.__ModuleLoader__.load({
         }
 
         /**
-         * Swallow a press/click that lands on a star.
-         * @param event - DOM event.
-         * @returns whether the event belonged to a star.
+         * Build the star for one row.
+         * @param row - the candidate the menu drew.
+         * @returns the star element, or undefined when the row has no reference.
          */
-        function handleStarEvent(event) {
-          const target = event?.target
-          if (target === null || target === undefined || typeof target.closest !== 'function') return false
-          const star = target.closest('[data-blender-star]')
-          if (star === null) return false
-          event.preventDefault()
-          event.stopPropagation()
-          return true
+        function makeStar(row) {
+          const parsed = parsePayload(row?.value)
+          if (parsed === undefined || typeof parsed.ref !== 'string' || parsed.ref.length === 0) return undefined
+          if (parsed.ref === 'blender:offline') return undefined
+          const favorite = row.favorite === true
+          const star = document.createElement('span')
+          star.setAttribute('data-blender-star', parsed.ref)
+          star.setAttribute('data-blender-label', row.label ?? row.name ?? '')
+          star.setAttribute('data-blender-payload', row.value)
+          if (typeof row.blenderIcon === 'string') star.setAttribute('data-blender-icon', row.blenderIcon)
+          star.setAttribute('data-favorite', favorite ? 'true' : 'false')
+          star.setAttribute('role', 'button')
+          star.setAttribute('aria-label', favorite ? '取消收藏' : '收藏')
+          const style = star.style
+          style.flex = 'none'
+          style.marginLeft = '8px'
+          style.marginRight = '2px'
+          style.cursor = 'pointer'
+          style.fontSize = '17px'
+          style.lineHeight = '20px'
+          style.userSelect = 'none'
+          star.textContent = favorite ? '★' : '☆'
+          star.style.color = favorite ? '#f5b301' : 'currentColor'
+          star.style.opacity = favorite ? '1' : '0.4'
+          /* The row picks on mousedown, so both events are kept from it. */
+          const stop = (event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            if (event.type === 'mousedown') void toggleStar(star)
+          }
+          star.addEventListener('mousedown', stop, true)
+          star.addEventListener('click', stop, true)
+          return star
+        }
+
+        /** Add missing stars to the rows currently in the DOM. */
+        function paintStars() {
+          starFrame = 0
+          if (starRows.length === 0) return
+          if (typeof document?.querySelectorAll !== 'function') return
+          const options = document.querySelectorAll('[role="option"]')
+          const prefix = 'dsh-slash-option-blender-'
+          for (const option of options) {
+            const id = option.id
+            if (typeof id !== 'string' || !id.startsWith(prefix)) continue
+            if (option.querySelector('[data-blender-star]') !== null) continue
+            const index = Number(id.slice(prefix.length))
+            const row = starRows[index]
+            if (row === undefined) continue
+            const star = makeStar(row)
+            if (star === undefined) continue
+            option.appendChild(star)
+          }
+        }
+
+        /** Schedule one pass after the menu has rendered. */
+        function queueStars() {
+          if (starFrame !== 0) return
+          if (typeof requestAnimationFrame !== 'function') return
+          starFrame = requestAnimationFrame(paintStars)
+        }
+
+        /**
+         * Remember the rows the menu is about to draw.
+         * @param rows - the candidate list returned to the menu.
+         */
+        function trackStars(rows) {
+          starRows = Array.isArray(rows) ? rows : []
+          queueStars()
         }
 
         const markPointer = (event) => {
@@ -602,21 +643,21 @@ window.__ModuleLoader__.load({
           if (option !== null) pointerDownAt = Date.now()
         }
         ctx.effect(() => {
-          /* A star press is a toggle, never a pick or a drill. */
-          const onMouseDown = (event) => {
-            if (handleStarEvent(event)) {
-              const star = event.target.closest('[data-blender-star]')
-              void toggleStar(star)
-              return
-            }
-            markPointer(event)
+          document.addEventListener('mousedown', markPointer, true)
+          /* React re-renders a row whenever the highlight moves, which drops the
+             appended star; the observer puts it back. */
+          if (typeof MutationObserver === 'function' && document?.body !== undefined) {
+            starObserver = new MutationObserver(() => { queueStars() })
+            starObserver.observe(document.body, { childList: true, subtree: true })
           }
-          const onClick = (event) => { handleStarEvent(event) }
-          document.addEventListener('mousedown', onMouseDown, true)
-          document.addEventListener('click', onClick, true)
           return () => {
-            document.removeEventListener('mousedown', onMouseDown, true)
-            document.removeEventListener('click', onClick, true)
+            document.removeEventListener('mousedown', markPointer, true)
+            starObserver?.disconnect()
+            starObserver = undefined
+            if (starFrame !== 0) {
+              cancelAnimationFrame(starFrame)
+              starFrame = 0
+            }
           }
         }, 'blender-refs: pointer tracking')
 
@@ -690,12 +731,13 @@ window.__ModuleLoader__.load({
               return [offlineRow('引用插件未响应')]
             }
             const rows = Array.isArray(payload?.candidates) ? payload.candidates : []
+            trackStars(rows)
             return rows.map((row) => {
               if (row !== null && typeof row === 'object' && typeof row.value === 'string') {
                 const parsed = parsePayload(row.value)
                 if (parsed !== undefined) labels.set(parsed.ref, row.label ?? row.name)
               }
-              return decorateStar(withIcon(row))
+              return withIcon(row)
             })
           },
           header(_session, req) {
