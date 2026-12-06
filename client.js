@@ -255,6 +255,33 @@ window.__ModuleLoader__.load({
           return fresh
         }
 
+        /**
+         * Tell the host what was just picked so the menu can offer 最近使用 and
+         * 最常使用. Fire-and-forget: tracking must never block or break an insert.
+         * @param {object} candidate - the picked row.
+         * @param {object} payload - its decoded value.
+         * @param {string} label - the label the chip carries.
+         */
+        function reportUsage(candidate, payload, label) {
+          try {
+            /* The promise is handled too: a failed request rejects, and an
+               unhandled rejection would surface outside this call. */
+            void fetch('/blender-refs/used', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              keepalive: true,
+              body: JSON.stringify({
+                ref: payload.ref,
+                label,
+                payload: candidate.value,
+                ...(typeof candidate.blenderIcon === 'string' ? { icon: candidate.blenderIcon } : {}),
+              }),
+            }).catch(() => {})
+          } catch {
+            /* a missing fetch or a blocked request leaves the pick untouched */
+          }
+        }
+
         const source = {
           trigger: '@',
           name: 'blender',
@@ -318,6 +345,7 @@ window.__ModuleLoader__.load({
             }
             const label = candidate.label ?? candidate.name
             labels.set(payload.ref, label)
+            reportUsage(candidate, payload, label)
             return {
               insert: {
                 source: 'blender',

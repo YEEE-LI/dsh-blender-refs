@@ -100,6 +100,8 @@ git clone https://github.com/YEEE-LI/dsh-blender-refs.git
 | `退格` | 回上一级 | 回上一级 |
 
 - 每一层的第一行是**「当前」**：点它就是引用整个集合 / 物体 / 材质，不再往下钻。
+- **最近使用 / 最常使用**：`@` 一打开，项目行下面就是这两组（各 6 条）。
+  记录存在 `~/.dsh/blender-refs-usage.json`（profile 可用 `usageFile` 覆盖），重启 DSH、换端口都不丢。
 - **节点组单独排在最上面**，显示组名而不是 `Group.001`；同名多实例用括号带出实例名。
   引用仍然指向该实例，快照里也会给出它所属的组。
 - 直接打字是**搜索**：`@cube` 跨集合、物体、材质一起匹配；项目行始终固定在第一位。
@@ -116,6 +118,7 @@ git clone https://github.com/YEEE-LI/dsh-blender-refs.git
   config:
     serverName: blender   # MCP 服务器名，默认 blender
     port: 9876            # Blender 插件监听端口，默认 9876
+    usageFile: ''         # 最近/最常使用的存储路径，默认 profile 目录下的 blender-refs-usage.json
 ```
 
 ## 排错
@@ -156,6 +159,7 @@ node tests/check-icons.mjs       # 图标令牌 → 组件
 node tests/check-scopes.mjs      # 作用域解析 + 层内过滤 + 退格
 node tests/check-mentions.mjs    # 含 ) ] % 换行的名字的转义往返
 node tests/check-compositor.mjs  # 合成器两种形态（5.3 栈 / 5.0-5.2 单树）
+node tests/check-usage.mjs       # 最近/最常使用：排序、持续化、坏数据
 node tests/check-multi.mjs       # 多引用合并、24 条上限、并发上限
 ```
 

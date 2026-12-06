@@ -17,6 +17,7 @@
  */
 
 import { connect } from 'node:net'
+import { readFile, writeFile } from 'node:fs/promises'
 
 /** Route prefix served by this bundle. */
 const ROUTE = '/blender-refs'
@@ -84,6 +85,112 @@ const MAX_CACHE_ENTRIES = 128
 /** Host services this plugin cannot work without. */
 export const inject = ['webServer']
 
+/** Usage history kept beside the profile so it survives restarts and port changes. */
+const USAGE_FILE_NAME = 'blender-refs-usage.json'
+
+/** Distinct references remembered; the oldest are dropped beyond this. */
+const USAGE_MAX_ENTRIES = 200
+
+/** Rows shown in the 最近使用 and 最常使用 sections. */
+const USAGE_RECENT = 6
+const USAGE_FREQUENT = 6
+
+/**
+ * Where the usage history lives: the calling profile when the host exposes one,
+ * else the harness home, so a restart or a changed Web port does not reset it.
+ * @param config - the plugin config.
+ * @returns an absolute path.
+ */
+function usagePath(config) {
+  if (typeof config.usageFile === 'string' && config.usageFile.length > 0) return config.usageFile
+  const profileDir = process.env.DSH_PROFILE_DIR
+  if (typeof profileDir === 'string' && profileDir.length > 0) {
+    return `${profileDir.replace(/[\\/]+$/, '')}/${USAGE_FILE_NAME}`
+  }
+  /* The host process is not given DSH_PROFILE_DIR, so fall back to ~/.dsh. */
+  const home = process.env.USERPROFILE ?? process.env.HOME ?? '.'
+  return `${home.replace(/[\\/]+$/, '')}/.dsh/${USAGE_FILE_NAME}`
+}
+
+/**
+ * Menu tag for one reference kind, used to tell same-named entries apart.
+ * @param ref - the reference key.
+ * @returns a short label, or '' when unknown.
+ */
+function kindTag(ref) {
+  if (ref === 'blender:compositor' || ref.startsWith('blender:compositor/')) return '合成器'
+  if (ref.startsWith('blender:collection/')) return '集合'
+  if (ref.startsWith('blender:object/')) return '物体'
+  if (ref.startsWith('blender:material/')) return '材质'
+  if (ref.startsWith('blender:node/')) return '节点'
+  if (ref.startsWith('blender:geonodes_input/')) return '输入'
+  if (ref.startsWith('blender:geonodes/')) return '修改器'
+  if (ref.startsWith('blender:project/')) return '项目'
+  if (ref === 'blender:loose') return '物体'
+  if (ref === 'blender:materials') return '材质'
+  return ''
+}
+
+/**
+ * Build the usage sections from a stored history.
+ *
+ * The stored payload is the original candidate value, so a remembered row keeps
+ * its reference, clipboard text and drill path; a corrupted entry is dropped
+ * rather than failing the whole menu.
+ * @param usage - `{ [ref]: { ref, label, payload, icon?, count, lastUsed } }`.
+ * @returns `[recentRows, frequentRows]`.
+ */
+function usageRows(usage) {
+  const entries = Object.values(usage ?? {}).filter(entry => entry !== null && typeof entry === 'object'
+    && typeof entry.ref === 'string' && typeof entry.label === 'string' && typeof entry.payload === 'string')
+  if (entries.length === 0) return [[], []]
+  const recent = [...entries]
+    .sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0))
+    .slice(0, USAGE_RECENT)
+  const frequent = [...entries]
+    .sort((a, b) => (b.count ?? 0) - (a.count ?? 0) || (b.lastUsed ?? 0) - (a.lastUsed ?? 0))
+    .slice(0, USAGE_FREQUENT)
+  const describe = (entry, section, description) => {
+    let decoded
+    try {
+      decoded = JSON.parse(entry.payload)
+    } catch {
+      return undefined
+    }
+    if (decoded === null || typeof decoded !== 'object' || typeof decoded.ref !== 'string') return undefined
+    return {
+      label: entry.label,
+      tag: kindTag(decoded.ref),
+      build: label => row({
+        name: label,
+        label,
+        section,
+        description,
+        icon: typeof decoded.appearance === 'string' ? decoded.appearance : 'file',
+        ...(typeof entry.icon === 'string' && entry.icon.length > 0 ? { blenderIcon: entry.icon } : {}),
+        ref: decoded.ref,
+        clipboard: typeof decoded.clipboard === 'string' ? decoded.clipboard : `@${decoded.ref}`,
+        ...(typeof decoded.drill === 'string' && decoded.drill.length > 0 ? { drill: decoded.drill } : {}),
+      }),
+    }
+  }
+  const section = (list, name, describeOne) => {
+    const items = list.map(describeOne).filter(item => item !== undefined)
+    const counts = new Map()
+    for (const item of items) counts.set(item.label.toLowerCase(), (counts.get(item.label.toLowerCase()) ?? 0) + 1)
+    return items.map((item) => {
+      const label = (counts.get(item.label.toLowerCase()) ?? 0) > 1 && item.tag.length > 0
+        ? `${item.label}（${item.tag}）`
+        : item.label
+      return item.build(label)
+    })
+  }
+  return [
+    section(recent, '最近使用', entry => describe(entry, '最近使用', '最近使用 · 回车选中')),
+    section(frequent, '最常使用', entry => describe(entry, '最常使用', `最常用 · 用过 ${entry.count ?? 1} 次`)),
+  ]
+}
+
 /**
  * Register the HTTP routes and the pre-step listener.
  * @param ctx - host root context.
@@ -96,7 +203,66 @@ export function apply(ctx, config = {}) {
   const toolName = `mcp__${serverName}__execute_blender_code`
   const port = Number.isInteger(config.port) && config.port > 0 ? config.port : DEFAULT_PORT
   const cache = new Map()
+  const usageFile = usagePath(config)
   let seq = 0
+
+  /**
+   * Read the usage history; a missing or unreadable file is empty history.
+   * @returns `{ [ref]: entry }`.
+   */
+  async function loadUsage() {
+    try {
+      const raw = await readFile(usageFile, 'utf8')
+      const parsed = JSON.parse(raw)
+      return parsed !== null && typeof parsed === 'object' ? parsed : {}
+    } catch {
+      return {}
+    }
+  }
+
+  /**
+   * Fold one pick into the history and persist it, keeping the newest entries.
+   * @param entry - `{ ref, label, payload, icon? }`.
+   */
+  async function recordUsage(entry) {
+    const usage = await loadUsage()
+    usage[entry.ref] = {
+      ref: entry.ref,
+      label: entry.label,
+      payload: entry.payload,
+      ...(typeof entry.icon === 'string' && entry.icon.length > 0 ? { icon: entry.icon } : {}),
+      count: (usage[entry.ref]?.count ?? 0) + 1,
+      lastUsed: Date.now(),
+    }
+    const kept = Object.values(usage)
+      .filter(item => item !== null && typeof item === 'object' && typeof item.ref === 'string')
+      .sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0))
+      .slice(0, USAGE_MAX_ENTRIES)
+    const trimmed = {}
+    for (const item of kept) trimmed[item.ref] = item
+    try {
+      await writeFile(usageFile, JSON.stringify(trimmed, null, 2), 'utf8')
+    } catch {
+      /* a read-only profile must not break the pick */
+    }
+  }
+
+  /**
+   * Read a small JSON request body.
+   * @param req - Node request.
+   * @returns the parsed body.
+   */
+  async function readJsonBody(req) {
+    const chunks = []
+    let size = 0
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size > 64 * 1024) throw new Error('request body too large')
+      chunks.push(chunk)
+    }
+    if (size === 0) return undefined
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  }
 
   /**
    * Run one Python snippet inside Blender through the MCP tool.
@@ -184,7 +350,11 @@ export function apply(ctx, config = {}) {
     const scope = resolveScope(raw)
     if (scope === null) {
       const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
-      return searchCandidates(data, raw)
+      const found = searchCandidates(data, raw)
+      if (raw !== '') return found
+      /* Root menu: the project stays first, then what this user reaches for. */
+      const [recent, frequent] = usageRows(await loadUsage())
+      return [...found, ...recent, ...frequent]
     }
     const kind = scope.kind
     const rest = scope.rest
@@ -265,6 +435,21 @@ export function apply(ctx, config = {}) {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const path = url.pathname.slice(ROUTE.length) || '/'
+      if (path === '/used') {
+        if (req.method !== 'POST') {
+          send(res, 405, { error: 'method not allowed' })
+          return
+        }
+        const body = await readJsonBody(req)
+        if (body === null || typeof body !== 'object'
+          || typeof body.ref !== 'string' || typeof body.label !== 'string' || typeof body.payload !== 'string') {
+          send(res, 400, { error: 'invalid usage record' })
+          return
+        }
+        await recordUsage({ ref: body.ref, label: body.label, payload: body.payload, icon: body.icon })
+        send(res, 200, { ok: true })
+        return
+      }
       if (req.method !== 'GET') {
         send(res, 405, { error: 'method not allowed' })
         return

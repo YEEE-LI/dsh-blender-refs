@@ -17,6 +17,13 @@ globalThis.document = {
   removeEventListener: (type, fn) => { if (type === 'mousedown') listeners.delete(fn) },
 }
 
+/* Usage reporting goes through fetch; record it instead of hitting the network. */
+const requests = []
+globalThis.fetch = async (url, options) => {
+  requests.push({ url, options })
+  return { ok: true, json: async () => ({ candidates: [] }) }
+}
+
 new Function(client)()
 
 const effects = []
@@ -93,6 +100,16 @@ check('Enter right after clicking elsewhere', source.onPick({ candidate: drillab
     clipboardText: '@blender/collection/Collection',
   },
 })
+
+console.log('\n=== usage reporting ===')
+requests.length = 0
+source.onPick({ candidate: plain, action: 'pick' })
+check('an insert reports one record', requests.map(r => r.url), ['/blender-refs/used'])
+check('the record carries the reference', JSON.parse(requests[0].options.body).ref, 'blender:object/Cube')
+check('the record carries the payload', JSON.parse(requests[0].options.body).payload, plain.value)
+requests.length = 0
+source.onPick({ candidate: drillable, action: 'drill' })
+check('a drill reports nothing', requests.length, 0)
 
 console.log('\n=== breadcrumbs ===')
 check('collection level', source.header({}, { query: 'collection/Collection/' }), [

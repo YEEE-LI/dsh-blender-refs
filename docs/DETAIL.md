@@ -37,6 +37,25 @@ material can both be called `地`. Rows whose names collide gain their kind
 (`地（集合）` / `地（材质）`) so the chip and the sent message say which one was
 cited. Unique names stay bare.
 
+## 最近使用 / 最常使用
+
+The root menu also carries what this user reaches for. The host records every
+insert — not every drill — in `blender-refs-usage.json`. It lives in the calling
+profile when the host exposes `DSH_PROFILE_DIR`, otherwise in `~/.dsh/`; the
+`usageFile` config overrides the path. Up to 200 references are kept with a count
+and a timestamp. At `@` with no query it shows:
+
+| Section | Order | Rows |
+|---|---|---|
+| 最近使用 | most recent first | up to 6 |
+| 最常使用 | count first, then recency | up to 6 |
+
+The project row stays first, and the two sections sit right below it. They are
+hidden once you type, and while Blender is unreachable the menu still degrades
+to the single connection row. A remembered row keeps its original payload, so a
+drillable collection stays drillable; a deleted or renamed target simply reports
+"not found" in the snapshot.
+
 ## Several references in one message
 
 Insert a chip, press `@` again, and repeat. Each chip is an independent
