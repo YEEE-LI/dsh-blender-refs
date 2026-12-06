@@ -1,222 +1,129 @@
-# Blender references
+# Blender 引用
 
-Adds a second `@` menu source, `@blender`, that walks the live Blender scene as
-a hierarchy instead of dumping everything at once. Whatever you cite gets a
-read-only snapshot in the model's context.
+在 `@` 菜单里加一个 **blender** 分组：直接浏览当前 Blender 场景，并把物体、集合、
+材质、几何节点、合成器引用到对话里。发送消息时，插件会把被引用对象的**只读快照**
+附在消息后面，模型不必再去猜场景里有什么。
 
-The menu lists one group per source, ordered by each source's `order`. This one
-registers with a negative order, so Blender rows sit at the top of the `@` menu
-instead of below the built-in file and session list.
+Blender 一侧只需要 **MCP for Blender** 插件在运行（默认端口 9876）。插件本身不连
+Blender，读取全部走已经连上的 `mcp__blender__execute_blender_code`。
 
-## The hierarchy
-
-```
-@                              the open project (.blend file)
-└─ 项目                         Tab →
-   ├─ 集合                      Tab → 物体 / 子集合
-   │  └─ 物体                   Tab → 材质 / 几何节点 / 父级 / 子级
-   ├─ 合成                      Tab → 合成器 → 节点   (5.3+: one row per compositor)
-   ├─ 未归类物体                 Tab → the objects outside every collection
-   └─ 材质                      Tab → every material
-```
-
-Nothing is listed flat. At `@` you see one row — the project. Objects and
-materials never appear at the project level themselves: they sit one level down,
-inside the 未归类物体 and 材质 folders, which show their counts. A folder with
-nothing in it is omitted.
-
-## Typing a name
-
-Typing after `@` searches every kind at once — the project, top-level
-collections, every object, and every material — so a known name does not need
-the hierarchy walked first. The project row stays pinned at the top whatever the
-query is, so the way back into the hierarchy never disappears while typing.
-
-Blender allows the same name for different data-blocks: a collection and a
-material can both be called `地`. Rows whose names collide gain their kind
-(`地（集合）` / `地（材质）`) so the chip and the sent message say which one was
-cited. Unique names stay bare.
-
-## 最近使用 / 最常使用
-
-Inside the **project** level — `@`, Tab, then below the 当前 row — the menu offers
-what this user reaches for. The host records every insert (not every drill) in
-`blender-refs-usage.json`: the calling profile when `DSH_PROFILE_DIR` is exposed,
-else `~/.dsh/`; `usageFile` overrides the path. Up to 200 references are kept,
-each with a count and a timestamp.
-
-| Section | Order | Rows |
-|---|---|---|
-| 最近使用 | most recent first | `recentCount`, default 6 |
-| 最常使用 | count first, then recency | `frequentCount`, default 6 |
-
-A remembered row keeps its original payload, so a drillable collection stays
-drillable; a deleted or renamed target simply reports "not found" in the
-snapshot. The sections are hidden while a filter is typed.
-
-## Settings page
-
-The bundle registers a section in `plugins.detail.section`, so 插件 → 已安装插件
-→ blender 引用 shows its settings at the bottom of the page. It edits the MCP
-server name, the port, both row caps (0 hides a section) and the `@` menu section
-order, which is a drag-and-drop list; the order is applied by a stable sort that
-pins 当前 first and leaves unknown sections last. It also clears the usage
-history — the in-menu clear row is gone.
-
-Values live in `blender-refs-settings.json` next to the usage history and apply
-immediately: the host keeps them in memory and the config only supplies the
-defaults, so changing the port or a cap does not need a restart.
-
-## Several references in one message
-
-Insert a chip, press `@` again, and repeat. Each chip is an independent
-reference, and the menu closes after every pick, so the next `@` starts a new
-one. On send, every citation in the message is collected in order and merged
-into a single `<referenced-blender>` block, so the model sees them together.
-
-Citing the same row twice produces two entries; there is no de-duplication.
-Each message resolves up to 24 references in parallel; beyond that the extra
-ones are reported as omitted.
-
-Blender names may contain `(`, `)`, `]` or `%`. Those characters are escaped in
-the serialized mention (`Cube (copy)` travels as `Cube %28copy%29`) and restored
-on the host, so a name never cuts the mention apart.
-
-## Gestures
-
-| Gesture | On a drillable row | On a plain row |
-|---|---|---|
-| `Tab` | drill down | insert |
-| left click | drill down | insert |
-| `Enter` | **insert** the row itself | insert |
-| `Backspace` | walk up one level | walk up one level |
-
-`Enter` is the only way to insert a collection, object, or material without
-descending: it selects the highlighted row instead of opening it.
-
-A row that cannot drill shows no chevron and says why in its description:
-
-| Description tail | Meaning |
-|---|---|
-| `Tab 展开` | drilling opens a level |
-| `无可展开内容，回车选中` | the object holds no parent, children, materials, or geometry nodes, so its scope would be empty |
-| `不可下钻，回车选中` | a leaf — a shader/geometry node or a modifier input |
-
-There is no chevron-only distinction between click and `Enter` in the trigger
-contract — both arrive as the same pick — so the browser half times pointer
-presses to tell the two gestures apart.
-
-`Backspace` walks up by deleting the trailing separator: a scope path only
-counts while it ends with `/`. The draft text is not rewritten (a trigger source
-cannot edit the draft), so the menu changes level as soon as the slash goes. The
-parent is derived from the kind — object/collection/material go back to the
-project, a geometry-nodes scope goes back to its object — because the path does
-not record the trail that led there.
-
-## What each level gives you
-
-| Row | `Tab` opens | Snapshot |
-|---|---|---|
-| 项目 | top-level collections, the 未归类物体 and 材质 folders | file path, object/collection/material counts |
-| 集合 | its objects and sub-collections | member objects and child collections |
-| 未归类物体 | the objects outside every collection | their names and count |
-| 材质 | every material in the file | their names and count |
-| 合成 | the compositors: one row each on 5.3+, the node list on older versions | effect list, or the tree's node list |
-| 合成器 | its compositor nodes | node group name, render/preview flags, node list |
-| 物体 | its material slots, geometry-nodes modifiers, parent, children | type, transform, parent/children, material slots, modifiers, vertex/polygon counts |
-| 材质 | its shader nodes | `use_nodes` and the node list |
-| 几何节点 | the node group's interface inputs and nodes | node group name, input names with current values, node list |
-| 节点组 | — | the instance's node tree, its interface inputs, and its sockets |
-| 节点 | — | node type, location, every input with its link origin, outputs |
-| 几何节点输入 | — | socket identifier, type and current value |
-
-A breadcrumb sits above the group; pick a crumb to walk back out. Typing after
-the trailing slash filters inside the open level.
-
-### Node groups
-
-Inside a material or geometry-nodes tree, node-group instances are listed first
-and labelled with the **group's name** (`散布密度`), not the instance name
-(`Group.001`) — the instance name says nothing about what the group does. The
-reference still points at that instance, so the snapshot describes the node in
-this tree. When one group is instantiated more than once, each row keeps the
-instance name in parentheses (`散布密度（Group.001）`) so they stay distinct.
-Filtering matches either the group name or the instance name.
-
-## Icons
-
-Menu rows use Blender's own outliner glyphs, taken from
-`release/datafiles/icons_svg` in the Blender source tree (GPL-2.0-or-later) and
-inlined into the client half. Object rows show the icon of their `bpy` type —
-mesh, camera, light, empty, curve, armature, lattice, metaball, point cloud,
-volume, grease pencil, speaker, light probe, image — while collections use the
-outliner collection glyph, materials the material sphere, shader nodes the node
-glyph, geometry-nodes modifiers the geometry-nodes glyph, and modifier inputs
-the properties glyph. Every glyph inherits the menu's text color, so it works in
-the light and dark themes alike.
-
-## The `当前` row
-
-Every level starts with one row naming the thing you just opened — the project
-inside `项目`, the collection inside a collection, the object inside an object,
-and so on. It carries no chevron, so a click or `Enter` selects it: that is how
-you cite a whole collection without descending past it, and how you cite an
-object you are already inside.
-
-Drill paths percent-encode names (`collection/Industrial%20Barrier/`) because
-the `@` token cannot contain whitespace; the breadcrumb shows the name decoded.
-Names with spaces are fine everywhere else — inserted chips are atomic.
-
-## Reference keys
+## 层级
 
 ```
-project/<file>                            collection/<name>
-object/<name>                             material/<name>
-tree/<name>                               (whole subtree)
-loose                                     (the 未归类物体 folder)
-materials                                 (the 材质 folder)
-compositor                                (the whole 合成 folder)
-compositor/<effect>                       (one compositor on 5.3+)
-node/material:<material>/<node>           node/geonodes:<group>/<node>
-node/compositor:<tree>/<node>             node/world:<world>/<node>
-geonodes/object:<object>/<modifier>
-geonodes_input/object:<object>/<modifier>/<input>
+@                       项目（当前 .blend 文件名）
+└─ project/             顶层集合、「合成」「未归类物体」「材质」文件夹
+   ├─ collection/<名>/  该集合的物体 + 子集合
+   │  └─ object/<名>/   材质槽 / 几何节点 / 父级 / 子级
+   │     ├─ material/<名>/     该材质的节点
+   │     └─ gn/<物体>/<修改器>/ 节点组的节点 + 接口输入
+   ├─ compositor/<合成器名>/   该合成器的节点（仅 5.3+）
+   ├─ loose/            不在任何集合里的物体
+   └─ materials/        全部材质
 ```
 
-### Compositor versions
+每一层的第一行是**「当前」**：选它就是引用整个集合 / 物体 / 材质 / 层级本身。
 
-The compositor moved twice, so the menu picks the first form that exists:
+## 打字搜索
 
-| Blender | Where the compositor lives | Menu under 合成 |
+`@cube` 会跨集合、物体、材质、合成器一起匹配，项目行固定在第一行。
+同名会区分：集合 `地` 与材质 `地` 显示成 `地（集合）` / `地（材质）`，
+引用键仍然指向真正的对象。
+
+## 收藏 / 最近使用 / 最常使用
+
+项目层里、「当前」下面三组，默认各 3 条：
+
+| 分组 | 排序 | 上限设置 |
 |---|---|---|
-| 5.3+ | `scene.compositor_effects` (a stack, like modifiers) | one row per effect, by name |
-| 5.0 – 5.2 | `scene.compositing_node_group` (one tree) | the node list |
-| older | `scene.node_tree` | the node list |
+| 收藏 | 最近收藏的在前 | `maxFavorites` |
+| 最近使用 | 最近插入的在前 | `recentCount` |
+| 最常使用 | 次数多在前，次数相同看时间 | `frequentCount` |
 
-On 5.3 the stack means several compositors can be layered, so the name level is
-what tells them apart; older versions have exactly one, so drilling goes
-straight to its nodes. All three resolve node references through
-`node/compositor:<tree>/<node>`.
+三条规则：
 
-Node names are only unique inside their tree, so a node reference always
-carries the tree it belongs to.
+- **只记录「插入」**，下钻浏览不算用过；点星标收藏也不算插入。
+- **按 `.blend` 项目分开存**：换一个工程文件，三组都会换成那个项目自己的记录；
+  未保存的文件归到一个独立的「未命名」名下。
+- 记住的是一整条候选（引用键、剪贴板文本、下钻路径、图标），所以收藏的集合
+  仍然可以继续下钻；被删掉或改名的目标只会在快照里报「找不到」。
 
-## Limits
+## 设置页
 
-- Reading goes through the MCP server's `execute_blender_code` tool, so the MCP
-  connection must be up. When Blender is not running the menu is never empty: it
-  shows one `Blender 未连接` row naming the reason (Blender closed, MCP
-  connecting, or the addon not answering), and recovers on its own once Blender
-  is back. A typed mention degrades to plain text instead of failing the step.
-- Reachability is checked by connecting to the addon's port (`9876` by default,
-  `config.port`), not by the MCP manager's status: the manager keeps reporting
-  `connected` while only its socket to Blender is dead.
-- Listings are cached for half a second so keystroke filtering does not
-  re-enter Blender per character; an edit inside that window shows on the next
-  refresh.
-- A snapshot is a moment in time. The model is told to re-read the scene with
-  the Blender tools before changing anything.
-- Names are the reference key: renaming between typing and sending leaves the
-  mention unresolvable, and the snapshot reports the miss.
-- Modifiers other than geometry nodes are visible in the object snapshot but
-  are not separate menu rows.
+本插件在 `plugins.detail.section` 注册了一个区块，所以
+**插件 → 已安装插件 → blender 引用** 的页面底部会出现设置：
+
+- MCP 服务器名、Blender 端口
+- 「最近使用」「最常使用」「收藏」三组条数（0 = 隐藏，上限 20）
+- **@ 菜单分类顺序**：拖动条目调整，松手即保存（另有 ↑↓ 按钮）
+- 清空当前项目的使用记录（不动收藏）
+
+设置存在 `blender-refs-settings.json`，改完**立即生效**，不需要重启 DSH；
+YAML 里的配置只作为默认值。
+
+## 一条消息引用多个
+
+插入一个引用后继续打 `@`，发送时插件把所有引用合并成**一块**上下文消息，
+而不是每条一个。每块都有条目上限，超过的会明确写「超过上限」。
+
+## 手势
+
+`@` 菜单里，回车与左键的语义不同：
+
+| 手势 | 可下钻的行 | 不可下钻的行 |
+|---|---|---|
+| `Tab` | 下钻 | 选中 |
+| 左键点击 | 下钻 | 选中 |
+| `回车` | **选中这一行本身** | 选中 |
+| `退格` | 回上一级 | 回上一级 |
+
+点 **右侧的小星星** 只切换收藏，不会插入也不会下钻：未收藏是灰色 `☆`，
+收藏后变成黄色 `★`。
+
+## 每层给什么
+
+- `project/`：场景规模（物体 / 集合 / 材质数）
+- `object/`：材质槽、几何节点修改器、父级、子级
+- `material/`：着色器节点
+- `gn/`：节点组接口输入 + 节点
+- `compositor/`：合成器节点
+
+### 节点组
+
+几何节点和合成器里如果放了节点组实例，它们**排在最上面**，显示组名而不是
+`Group.001`；同一个组合被实例化多次时，用括号带上实例名。引用仍然指向那个实例，
+快照里也会写明它属于哪个组。
+
+## 图标
+
+菜单用的是 Blender 自己的 outliner 图标（从 Blender 源码的 `icons_svg` 内联，
+GPL-2.0-or-later，见 `NOTICE`），填充统一改成 `currentColor`，跟着主题走。
+
+## 引用键
+
+```
+project/<文件>                             collection/<名>
+object/<名>                                material/<名>
+compositor                                 （整条合成链）
+compositor/<合成器名>                        （5.3+ 的单个合成器）
+node/material:<材质>/<节点>                 node/geonodes:<组>/<节点>
+node/compositor:<树>/<节点>                 node/world:<世界>/<节点>
+geonodes/object:<物体>/<修改器>
+geonodes_input/object:<物体>/<修改器>/<输入>
+```
+
+### 合成器版本差异
+
+| Blender | 合成器位置 | 「合成」下面是 |
+|---|---|---|
+| 5.3+ | `scene.compositor_effects`（可叠加的栈） | 每个合成器一行，按名字 |
+| 5.0 – 5.2 | `scene.compositing_node_group`（单树） | 直接是节点 |
+| 更早 | `scene.node_tree` | 直接是节点 |
+
+5.3 起合成器可以像修改器一样层层叠加，所以多一层「合成器名字」来区分；
+旧版只有一个，点进去就是节点。
+
+## 生效范围
+
+- 引用只对**当前打开的场景**生效；Blender 关掉时菜单只留一行提示。
+- 快照读取有超时和并发上限，Blender 卡住不会拖住整条消息。
+- 每个 `@` 菜单层级都由宿主实时向 Blender 查询，不缓存场景内容（列表缓存只保留 0.5 秒）。

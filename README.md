@@ -100,17 +100,19 @@ git clone https://github.com/YEEE-LI/dsh-blender-refs.git
 | `退格` | 回上一级 | 回上一级 |
 
 - 每一层的第一行是**「当前」**：点它就是引用整个集合 / 物体 / 材质，不再往下钻。
-- **最近使用 / 最常使用**：在**项目**层里（`@` → Tab 进项目），当前行下面两组。
-  记录存在 `~/.dsh/blender-refs-usage.json`（profile 可用 `usageFile` 覆盖），重启 DSH、换端口都不丢。
+- **收藏 / 最近使用 / 最常使用**：在**项目**层里（`@` → Tab 进项目），当前行下面三组，默认各 3 条。
+  **按 `.blend` 项目分别记录**：换一个工程文件就是另一套记录。
+- 每一行最右边有个小星星：灰色 `☆` 点一下变黄色 `★` 即收藏，再点取消；点星星不会插入引用。
+  数据存在 `~/.dsh/blender-refs-usage.json`（`libraryFile` 可覆盖），重启 DSH、换端口都不丢。
 
 ### 设置
 
 **插件 → 已安装插件 → blender 引用**，页面底部有本插件的设置区块：
 
 - MCP 服务器名、Blender 端口
-- 「最近使用」「最常使用」条数（0 = 隐藏）
+- 「最近使用」「最常使用」「收藏」条数（0 = 隐藏）
 - **@ 菜单分类顺序**：拖动条目调整，松手即保存
-- 清空使用记录
+- 清空当前项目的使用记录
 
 改动即时生效，不需要重启 DSH。
 - **节点组单独排在最上面**，显示组名而不是 `Group.001`；同名多实例用括号带出实例名。
@@ -129,9 +131,10 @@ git clone https://github.com/YEEE-LI/dsh-blender-refs.git
   config:
     serverName: blender   # MCP 服务器名，默认 blender
     port: 9876            # Blender 插件监听端口，默认 9876
-    usageFile: ''         # 最近/最常使用的存储路径，默认 ~/.dsh/blender-refs-usage.json
-    recentCount: 6        # 「最近使用」显示条数，0 = 隐藏
-    frequentCount: 6      # 「最常使用」显示条数，0 = 隐藏
+    libraryFile: ''       # 收藏/最近/最常的记录文件，默认 ~/.dsh/blender-refs-usage.json
+    recentCount: 3        # 「最近使用」条数，0 = 隐藏
+    frequentCount: 3      # 「最常使用」条数，0 = 隐藏
+    maxFavorites: 3       # 「收藏」上限，0 = 隐藏
 ```
 
 ## 排错

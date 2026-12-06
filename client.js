@@ -386,7 +386,19 @@ window.__ModuleLoader__.load({
               onChange: event => setField('frequentCount', Number(event.currentTarget.value)),
             }),
           ]),
-          h('p', { key: 'hint', style: { ...labelStyle, margin: 0 } }, '填 0 隐藏对应分组。'),
+          h('div', { key: 'favorites', style: fieldStyle }, [
+            h('span', { key: 'label', style: labelStyle }, '「收藏」上限'),
+            h('input', {
+              key: 'input',
+              type: 'number',
+              min: 0,
+              max: 20,
+              style: inputStyle,
+              value: settings.maxFavorites ?? 0,
+              onChange: event => setField('maxFavorites', Number(event.currentTarget.value)),
+            }),
+          ]),
+          h('p', { key: 'hint', style: { ...labelStyle, margin: 0 } }, '填 0 隐藏对应分组。收藏、最近使用、最常使用都按 .blend 项目分别记录。'),
         ]),
         h('section', { key: 'order', style: { display: 'grid', gap: 8 } }, [
           h('h4', { key: 'title', style: { margin: 0, fontSize: 13, fontWeight: 600 } }, '@ 菜单分类顺序'),
@@ -427,6 +439,7 @@ window.__ModuleLoader__.load({
               port: settings.port,
               recentCount: settings.recentCount,
               frequentCount: settings.frequentCount,
+              maxFavorites: settings.maxFavorites,
             }),
             disabled: status === 'saving',
             style: { ...inputStyle, width: 'auto', padding: '5px 14px', cursor: 'pointer' },
@@ -478,6 +491,110 @@ window.__ModuleLoader__.load({
         /* Only a press on a menu row counts: clicking the composer (or anywhere
            else) and then pressing Enter within the window must still read as a
            keyboard pick. */
+        /* ------------------------------------------------------------------
+         * 收藏: every row carries a small star at its right edge. The row
+         * itself is rendered by the input-trigger plugin, so the star is a
+         * React node placed in the (right-aligned) description slot and a
+         * capture-phase handler keeps that click away from the row's pick.
+         * ---------------------------------------------------------------- */
+        const lexiconListeners = new Set()
+
+        /**
+         * Re-pull the menu after a favorite changed: the source's lexicon
+         * subscription is the input-trigger contract's refresh hook.
+         */
+        function notifyLexicon() {
+          for (const listener of lexiconListeners) {
+            try {
+              listener()
+            } catch {
+              /* a disposed controller must not break the toggle */
+            }
+          }
+        }
+
+        /** Repaint one star from the current state. */
+        function paintStar(star, favorite) {
+          star.textContent = favorite ? '★' : '☆'
+          star.setAttribute('data-favorite', favorite ? 'true' : 'false')
+          star.style.color = favorite ? '#f5b301' : 'currentColor'
+          star.style.opacity = favorite ? '1' : '0.35'
+        }
+
+        /** Add the star to one candidate row. */
+        function decorateStar(row) {
+          if (row === null || typeof row !== 'object' || typeof row.value !== 'string') return row
+          const parsed = parsePayload(row.value)
+          if (parsed === undefined || typeof parsed.ref !== 'string' || parsed.ref.length === 0) return row
+          if (parsed.ref === 'blender:offline') return row
+          const favorite = row.favorite === true
+          const star = h('span', {
+            key: 'star',
+            role: 'button',
+            'aria-label': favorite ? '取消收藏' : '收藏',
+            'data-blender-star': parsed.ref,
+            'data-blender-label': row.label ?? row.name ?? '',
+            'data-blender-payload': row.value,
+            'data-blender-icon': typeof row.blenderIcon === 'string' ? row.blenderIcon : '',
+            'data-favorite': favorite ? 'true' : 'false',
+            style: {
+              display: 'inline-block',
+              marginLeft: 8,
+              cursor: 'pointer',
+              fontSize: 13,
+              lineHeight: '16px',
+              color: favorite ? '#f5b301' : 'currentColor',
+              opacity: favorite ? 1 : 0.35,
+            },
+          }, favorite ? '★' : '☆')
+          const text = row.description === undefined || row.description === null ? '' : row.description
+          return { ...row, description: h('span', null, [text, star]) }
+        }
+
+        /** Toggle one favorite from a star press. */
+        async function toggleStar(star) {
+          const ref = star.getAttribute('data-blender-star')
+          if (typeof ref !== 'string' || ref.length === 0) return
+          const wasFavorite = star.getAttribute('data-favorite') === 'true'
+          const icon = star.getAttribute('data-blender-icon') ?? ''
+          paintStar(star, !wasFavorite)
+          try {
+            const response = await fetch('/blender-refs/favorite', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              keepalive: true,
+              body: JSON.stringify({
+                ref,
+                label: star.getAttribute('data-blender-label') ?? ref,
+                payload: star.getAttribute('data-blender-payload') ?? '{}',
+                ...(icon.length > 0 ? { icon } : {}),
+              }),
+            })
+            const result = await response.json()
+            if (result !== null && typeof result === 'object' && typeof result.favorite === 'boolean') {
+              paintStar(star, result.favorite)
+            }
+            notifyLexicon()
+          } catch {
+            paintStar(star, wasFavorite)
+          }
+        }
+
+        /**
+         * Swallow a press/click that lands on a star.
+         * @param event - DOM event.
+         * @returns whether the event belonged to a star.
+         */
+        function handleStarEvent(event) {
+          const target = event?.target
+          if (target === null || target === undefined || typeof target.closest !== 'function') return false
+          const star = target.closest('[data-blender-star]')
+          if (star === null) return false
+          event.preventDefault()
+          event.stopPropagation()
+          return true
+        }
+
         const markPointer = (event) => {
           const target = event?.target
           if (target === undefined || target === null || typeof target !== 'object') return
@@ -485,8 +602,22 @@ window.__ModuleLoader__.load({
           if (option !== null) pointerDownAt = Date.now()
         }
         ctx.effect(() => {
-          document.addEventListener('mousedown', markPointer, true)
-          return () => { document.removeEventListener('mousedown', markPointer, true) }
+          /* A star press is a toggle, never a pick or a drill. */
+          const onMouseDown = (event) => {
+            if (handleStarEvent(event)) {
+              const star = event.target.closest('[data-blender-star]')
+              void toggleStar(star)
+              return
+            }
+            markPointer(event)
+          }
+          const onClick = (event) => { handleStarEvent(event) }
+          document.addEventListener('mousedown', onMouseDown, true)
+          document.addEventListener('click', onClick, true)
+          return () => {
+            document.removeEventListener('mousedown', onMouseDown, true)
+            document.removeEventListener('click', onClick, true)
+          }
         }, 'blender-refs: pointer tracking')
 
         /**
@@ -536,6 +667,13 @@ window.__ModuleLoader__.load({
              group title would render as a missing key. Candidates carry their
              own section headings instead. */
           showGroupTitle: false,
+          /* No highlight words; the lexicon exists only as a refresh hook after
+             a favorite changes, because the menu caches its candidate rows. */
+          lexicon: [],
+          subscribeLexicon(_projection, onChange) {
+            lexiconListeners.add(onChange)
+            return () => { lexiconListeners.delete(onChange) }
+          },
           async candidates(_session, req) {
             const query = typeof req.query === 'string' ? req.query : ''
             let payload
@@ -557,7 +695,7 @@ window.__ModuleLoader__.load({
                 const parsed = parsePayload(row.value)
                 if (parsed !== undefined) labels.set(parsed.ref, row.label ?? row.name)
               }
-              return withIcon(row)
+              return decorateStar(withIcon(row))
             })
           },
           header(_session, req) {

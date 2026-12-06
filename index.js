@@ -92,14 +92,18 @@ const USAGE_FILE_NAME = 'blender-refs-usage.json'
 const USAGE_MAX_ENTRIES = 200
 
 /** Rows shown in the 最近使用 and 最常使用 sections. */
-const USAGE_RECENT = 6
-const USAGE_FREQUENT = 6
+const USAGE_RECENT = 3
+const USAGE_FREQUENT = 3
+
+/** Favorites shown in the 收藏 section by default. */
+const USAGE_FAVORITES = 3
 
 /** Settings the in-app page can change, stored beside the usage history. */
 const SETTINGS_FILE_NAME = 'blender-refs-settings.json'
 
 /** `@` menu section order used until the user drags a different one. */
 const SECTION_LABELS = [
+  { name: '收藏', label: '收藏' },
   { name: '最近使用', label: '最近使用' },
   { name: '最常使用', label: '最常使用' },
   { name: '集合', label: '集合' },
@@ -140,14 +144,21 @@ function normalizeSettings(value, base) {
   }
   const port = Number(value?.port)
   const serverName = typeof value?.serverName === 'string' ? value.serverName.trim() : ''
+  const known = SECTION_LABELS.map(section => section.name)
   const order = Array.isArray(value?.sectionOrder)
-    ? value.sectionOrder.filter(name => typeof name === 'string' && name.length > 0)
+    ? value.sectionOrder.filter(name => typeof name === 'string' && known.includes(name))
     : []
+  /* A section added in a later version slots in at its default position rather
+     than at the end, so an old settings file still shows 收藏 first. */
+  known.forEach((name, index) => {
+    if (!order.includes(name)) order.splice(Math.min(index, order.length), 0, name)
+  })
   return {
     serverName: serverName.length > 0 ? serverName : base.serverName,
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : base.port,
     recentCount: clampCount(value?.recentCount, base.recentCount),
     frequentCount: clampCount(value?.frequentCount, base.frequentCount),
+    maxFavorites: clampCount(value?.maxFavorites, base.maxFavorites),
     sectionOrder: order.length > 0 ? order : [...base.sectionOrder],
   }
 }
@@ -174,6 +185,8 @@ function bySectionOrder(rows, order) {
  * @returns an absolute path.
  */
 function usagePath(config) {
+  if (typeof config.libraryFile === 'string' && config.libraryFile.length > 0) return config.libraryFile
+  /* `usageFile` was the pre-favorites name; keep it working. */
   if (typeof config.usageFile === 'string' && config.usageFile.length > 0) return config.usageFile
   const profileDir = process.env.DSH_PROFILE_DIR
   if (typeof profileDir === 'string' && profileDir.length > 0) {
@@ -267,6 +280,55 @@ function usageRows(usage, limits = {}) {
 }
 
 /**
+ * Build the 收藏 section from one project's favorites.
+ *
+ * The newest favorite sits first; the list is capped by the configured limit,
+ * which the settings page owns.
+ * @param favorites - `[{ ref, label, payload, icon?, addedAt }]`.
+ * @param limit - maximum rows; 0 hides the section.
+ * @returns menu candidates.
+ */
+function favoriteRows(favorites, limit = USAGE_FAVORITES) {
+  const cap = Number.isInteger(limit) && limit >= 0 ? Math.min(limit, 20) : USAGE_FAVORITES
+  if (cap === 0) return []
+  const entries = (Array.isArray(favorites) ? favorites : [])
+    .filter(entry => entry !== null && typeof entry === 'object'
+      && typeof entry.ref === 'string' && typeof entry.label === 'string' && typeof entry.payload === 'string')
+    .sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0))
+    .slice(0, cap)
+  const seen = new Map()
+  const rows = []
+  for (const entry of entries) {
+    let decoded
+    try {
+      decoded = JSON.parse(entry.payload)
+    } catch {
+      continue
+    }
+    if (decoded === null || typeof decoded !== 'object' || typeof decoded.ref !== 'string') continue
+    seen.set(entry.label.toLowerCase(), (seen.get(entry.label.toLowerCase()) ?? 0) + 1)
+    rows.push({ entry, decoded })
+  }
+  return rows.map(({ entry, decoded }) => {
+    const tag = kindTag(decoded.ref)
+    const label = (seen.get(entry.label.toLowerCase()) ?? 0) > 1 && tag.length > 0
+      ? `${entry.label}（${tag}）`
+      : entry.label
+    return row({
+      name: label,
+      label,
+      section: '收藏',
+      description: '收藏 · 回车选中',
+      icon: typeof decoded.appearance === 'string' ? decoded.appearance : 'file',
+      ...(typeof entry.icon === 'string' && entry.icon.length > 0 ? { blenderIcon: entry.icon } : {}),
+      ref: decoded.ref,
+      clipboard: typeof decoded.clipboard === 'string' ? decoded.clipboard : `@${decoded.ref}`,
+      ...(typeof decoded.drill === 'string' && decoded.drill.length > 0 ? { drill: decoded.drill } : {}),
+    })
+  })
+}
+
+/**
  * Register the HTTP routes and the pre-step listener.
  * @param ctx - host root context.
  * @param config - optional `serverName` naming the MCP server (default `blender`).
@@ -283,6 +345,9 @@ export function apply(ctx, config = {}) {
   const configuredFrequent = Number.isInteger(config.frequentCount) && config.frequentCount >= 0
     ? Math.min(config.frequentCount, 20)
     : USAGE_FREQUENT
+  const configuredFavorites = Number.isInteger(config.maxFavorites) && config.maxFavorites >= 0
+    ? Math.min(config.maxFavorites, 20)
+    : USAGE_FAVORITES
   /* Live settings: the config supplies defaults, the settings page overrides
      them, and a change applies without restarting the plugin. */
   const settings = {
@@ -290,12 +355,15 @@ export function apply(ctx, config = {}) {
     port: configuredPort,
     recentCount: configuredRecent,
     frequentCount: configuredFrequent,
+    maxFavorites: configuredFavorites,
     sectionOrder: [...DEFAULT_SECTION_ORDER],
   }
   const cache = new Map()
-  const usageFile = usagePath(config)
-  const settingsFile = `${usageFile.replace(/[\\/][^\\/]+$/, '')}/${SETTINGS_FILE_NAME}`
+  const libraryFile = usagePath(config)
+  const settingsFile = `${libraryFile.replace(/[\\/][^\\/]+$/, '')}/${SETTINGS_FILE_NAME}`
   let settingsLoaded = false
+  /* Absolute .blend path of the project the menu last read, the library key. */
+  let currentProjectPath = ''
   let seq = 0
 
   /**
@@ -327,39 +395,125 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * Read the usage history; a missing or unreadable file is empty history.
-   * @returns `{ [ref]: entry }`.
+   * Read the per-project library: usage history and favorites, keyed by the
+   * absolute `.blend` path so each project keeps its own lists.
+   * @returns `{ version, projects }`.
    */
-  async function loadUsage() {
-    const parsed = await readJsonFile(usageFile)
-    return parsed !== undefined ? parsed : {}
+  async function loadLibrary() {
+    const parsed = await readJsonFile(libraryFile)
+    if (parsed !== undefined && parsed.version === 2
+      && parsed.projects !== null && typeof parsed.projects === 'object') {
+      return parsed
+    }
+    return { version: 2, projects: {} }
   }
 
   /**
-   * Fold one pick into the history and persist it, keeping the newest entries.
+   * The usage and favorites belonging to one project.
+   * @param library - the loaded library.
+   * @param projectPath - absolute `.blend` path, empty when unsaved.
+   * @returns `{ usage, favorites }`.
+   */
+  function bucketOf(library, projectPath) {
+    const stored = library.projects?.[projectPath]
+    if (stored !== null && typeof stored === 'object') {
+      return {
+        usage: stored.usage !== null && typeof stored.usage === 'object' ? stored.usage : {},
+        favorites: Array.isArray(stored.favorites) ? stored.favorites : [],
+      }
+    }
+    return { usage: {}, favorites: [] }
+  }
+
+  /**
+   * Persist the library; a read-only profile keeps the in-memory state.
+   * @param library - the library to write.
+   * @returns nothing.
+   */
+  async function writeLibrary(library) {
+    try {
+      await writeFile(libraryFile, `${JSON.stringify(library, null, 2)}\n`, 'utf8')
+    } catch {
+      /* a read-only profile must not break the pick */
+    }
+  }
+
+  /**
+   * Fold one pick into the current project's history.
    * @param entry - `{ ref, label, payload, icon? }`.
+   * @returns nothing.
    */
   async function recordUsage(entry) {
-    const usage = await loadUsage()
-    usage[entry.ref] = {
+    if (currentProjectPath === '') await projectPayload()
+    const library = await loadLibrary()
+    const bucket = bucketOf(library, currentProjectPath)
+    bucket.usage[entry.ref] = {
       ref: entry.ref,
       label: entry.label,
       payload: entry.payload,
       ...(typeof entry.icon === 'string' && entry.icon.length > 0 ? { icon: entry.icon } : {}),
-      count: (usage[entry.ref]?.count ?? 0) + 1,
+      count: (bucket.usage[entry.ref]?.count ?? 0) + 1,
       lastUsed: Date.now(),
     }
-    const kept = Object.values(usage)
+    const kept = Object.values(bucket.usage)
       .filter(item => item !== null && typeof item === 'object' && typeof item.ref === 'string')
       .sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0))
       .slice(0, USAGE_MAX_ENTRIES)
-    const trimmed = {}
-    for (const item of kept) trimmed[item.ref] = item
-    try {
-      await writeFile(usageFile, JSON.stringify(trimmed, null, 2), 'utf8')
-    } catch {
-      /* a read-only profile must not break the pick */
+    bucket.usage = {}
+    for (const item of kept) bucket.usage[item.ref] = item
+    library.projects[currentProjectPath] = bucket
+    await writeLibrary(library)
+  }
+
+  /**
+   * Add or remove one reference from the current project's favorites.
+   * @param entry - `{ ref, label, payload, icon? }`.
+   * @returns `{ favorite, count }`.
+   */
+  async function toggleFavorite(entry) {
+    if (currentProjectPath === '') await projectPayload()
+    const library = await loadLibrary()
+    const bucket = bucketOf(library, currentProjectPath)
+    const existing = bucket.favorites.findIndex(item => item?.ref === entry.ref)
+    let favorite
+    if (existing >= 0) {
+      bucket.favorites.splice(existing, 1)
+      favorite = false
+    } else {
+      bucket.favorites.unshift({
+        ref: entry.ref,
+        label: entry.label,
+        payload: entry.payload,
+        ...(typeof entry.icon === 'string' && entry.icon.length > 0 ? { icon: entry.icon } : {}),
+        addedAt: Date.now(),
+      })
+      bucket.favorites = bucket.favorites.slice(0, settings.maxFavorites)
+      favorite = true
     }
+    library.projects[currentProjectPath] = bucket
+    await writeLibrary(library)
+    return { favorite, count: bucket.favorites.length }
+  }
+
+  /**
+   * Drop the current project's usage history, keeping its favorites.
+   * @returns nothing.
+   */
+  async function clearUsage() {
+    const library = await loadLibrary()
+    const bucket = bucketOf(library, currentProjectPath)
+    bucket.usage = {}
+    library.projects[currentProjectPath] = bucket
+    await writeLibrary(library)
+  }
+
+  /**
+   * The favorite refs of the current project, for marking menu rows.
+   * @returns a set of reference keys.
+   */
+  async function favoriteRefs() {
+    const library = await loadLibrary()
+    return new Set(bucketOf(library, currentProjectPath).favorites.map(item => item?.ref))
   }
 
   /**
@@ -463,7 +617,28 @@ export function apply(ctx, config = {}) {
    */
   async function candidatesFor(raw) {
     await ensureSettings()
-    return bySectionOrder(await buildCandidates(raw), settings.sectionOrder)
+    const rows = await buildCandidates(raw)
+    const favorites = await favoriteRefs()
+    const marked = rows.map((candidate) => {
+      let ref
+      try {
+        ref = JSON.parse(candidate.value).ref
+      } catch {
+        return candidate
+      }
+      return favorites.has(ref) ? { ...candidate, favorite: true } : candidate
+    })
+    return bySectionOrder(marked, settings.sectionOrder)
+  }
+
+  /**
+   * Read the project payload, remembering which .blend the library keys on.
+   * @returns the project payload.
+   */
+  async function projectPayload() {
+    const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
+    if (data !== null && typeof data === 'object' && typeof data.path === 'string') currentProjectPath = data.path
+    return data
   }
 
   /**
@@ -474,7 +649,7 @@ export function apply(ctx, config = {}) {
   async function buildCandidates(raw) {
     const scope = resolveScope(raw)
     if (scope === null) {
-      const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
+      const data = await projectPayload()
       return searchCandidates(data, raw)
     }
     const kind = scope.kind
@@ -487,23 +662,31 @@ export function apply(ctx, config = {}) {
       /* keep the raw text when it is not valid percent-encoding */
     }
     if (kind === 'project') {
-      const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
-      /* Usage lives inside the project level, and only while nothing is typed. */
-      const usage = rest === ''
-        ? usageRows(await loadUsage(), { recent: settings.recentCount, frequent: settings.frequentCount })
-        : [[], []]
-      return projectScopeCandidates(data, rest.toLowerCase(), [...usage[0], ...usage[1]])
+      const data = await projectPayload()
+      /* 收藏 / 最近使用 / 最常使用 sit inside the project level, and only while
+         nothing is typed. All three follow the open .blend path. */
+      let shortcutRows = []
+      if (rest === '') {
+        const library = await loadLibrary()
+        const bucket = bucketOf(library, currentProjectPath)
+        const [recent, frequent] = usageRows(bucket.usage, {
+          recent: settings.recentCount,
+          frequent: settings.frequentCount,
+        })
+        shortcutRows = [...favoriteRows(bucket.favorites, settings.maxFavorites), ...recent, ...frequent]
+      }
+      return projectScopeCandidates(data, rest.toLowerCase(), shortcutRows)
     }
     if (kind === 'loose') {
-      const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
+      const data = await projectPayload()
       return looseCandidates(data, rest.toLowerCase())
     }
     if (kind === 'materials') {
-      const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
+      const data = await projectPayload()
       return materialFolderCandidates(data, rest.toLowerCase())
     }
     if (kind === 'compositor') {
-      const project = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
+      const project = await projectPayload()
       const modern = project?.compositor?.modern === true
       const effects = project?.compositor?.effects ?? []
       /* Everything after `compositor/` is filter text unless it names a real
@@ -593,13 +776,27 @@ export function apply(ctx, config = {}) {
         send(res, 200, { ok: true })
         return
       }
+      if (path === '/favorite') {
+        if (req.method !== 'POST') {
+          send(res, 405, { error: 'method not allowed' })
+          return
+        }
+        const body = await readJsonBody(req)
+        if (body === null || typeof body !== 'object'
+          || typeof body.ref !== 'string' || typeof body.label !== 'string' || typeof body.payload !== 'string') {
+          send(res, 400, { error: 'invalid favorite record' })
+          return
+        }
+        send(res, 200, await toggleFavorite({ ref: body.ref, label: body.label, payload: body.payload, icon: body.icon }))
+        return
+      }
       if (path === '/usage/clear') {
         if (req.method !== 'POST') {
           send(res, 405, { error: 'method not allowed' })
           return
         }
         try {
-          await writeFile(usageFile, '{}\n', 'utf8')
+          await clearUsage()
         } catch {
           /* a read-only profile keeps whatever was there */
         }
@@ -1656,6 +1853,7 @@ function buildProjectPython() {
     '        compositors.append({"n": None, "g": single.name})',
     'out = {',
     '    "project": fname,',
+    '    "path": bpy.data.filepath or "",',
     '    "objects": len(scene.objects),',
     '    "collections": len(bpy.data.collections),',
     '    "materials": len(bpy.data.materials),',

@@ -18,7 +18,7 @@ import { join } from 'node:path'
 const MARKER = '@@BLENDER_REFS@@'
 
 const PROJECT = {
-  project: 'scene.blend', objects: 0, collections: 2, materials: 0,
+  project: 'scene.blend', path: 'C:/blender/scene.blend', objects: 0, collections: 2, materials: 0,
   top: ['Props'], orphans: [], all_objects: [], mats: [],
   compositor: { modern: true, effects: [] },
 }
@@ -49,7 +49,7 @@ const api = new Function('connect', 'readFile', 'writeFile', `${stripped}
  * @param config - extra plugin config (row caps).
  * @returns `{ get, post }`.
  */
-const makeHost = (usageFile, config = {}) => {
+const makeHost = (usageFile, config = {}, holder = { current: PROJECT }) => {
   let handler
   const ctx = {
     get: (name) => {
@@ -58,7 +58,7 @@ const makeHost = (usageFile, config = {}) => {
           execute: async (input) => ({
             results: [{
               callId: input.calls[0].id,
-              result: { isError: false, content: [{ type: 'text', text: MARKER + JSON.stringify(PROJECT) }] },
+              result: { isError: false, content: [{ type: 'text', text: MARKER + JSON.stringify(holder.current) }] },
             }],
           }),
         }
@@ -106,6 +106,7 @@ const sectionsOf = result => rowsOf(result).map(c => c.section)
 const payloadFor = (ref, extra = {}) => JSON.stringify({ ref, clipboard: `@${ref}`, appearance: 'file', ...extra })
 
 const dir = await mkdtemp(join(tmpdir(), 'dsh-blender-refs-usage-'))
+const favDir = await mkdtemp(join(tmpdir(), 'dsh-blender-refs-fav-'))
 const usageFile = join(dir, 'usage.json')
 
 try {
@@ -143,9 +144,9 @@ try {
   console.log('\n=== settings route ===')
   const settingsHost = makeHost(usageFile)
   const defaults = (await settingsHost.call('GET', '/settings')).body
-  check('GET exposes the fields', Object.keys(defaults).sort(), ['frequentCount', 'port', 'recentCount', 'sectionOrder', 'sections', 'serverName'])
-  check('default section order', defaults.sectionOrder, ['最近使用', '最常使用', '集合', '合成', '物体', '材质'])
-  check('defaults shown to the page', [defaults.serverName, defaults.port, defaults.recentCount, defaults.frequentCount], ['blender', 9876, 6, 6])
+  check('GET exposes the fields', Object.keys(defaults).sort(), ['frequentCount', 'maxFavorites', 'port', 'recentCount', 'sectionOrder', 'sections', 'serverName'])
+  check('default section order', defaults.sectionOrder, ['收藏', '最近使用', '最常使用', '集合', '合成', '物体', '材质'])
+  check('defaults shown to the page', [defaults.serverName, defaults.port, defaults.recentCount, defaults.frequentCount, defaults.maxFavorites], ['blender', 9876, 3, 3, 3])
   const saved = (await settingsHost.call('POST', '/settings', {
     recentCount: 1,
     frequentCount: 1,
@@ -163,12 +164,39 @@ try {
     labelsOf(await settingsHost.get('project/')), ['Blender 未连接'])
   await settingsHost.call('POST', '/settings', { serverName: renamed.serverName === 'blender52' ? 'blender' : 'blender' })
 
+  console.log('\n=== favorites ===')
+  const favFile = join(favDir, 'usage.json')
+  const favHost = makeHost(favFile)
+  const favPost = body => favHost.call('POST', '/favorite', body)
+  const cubePayload = payloadFor('blender:object/Cube')
+  check('favorite on', (await favPost({ ref: 'blender:object/Cube', label: 'Cube', payload: cubePayload })).body.favorite, true)
+  const favProject = await favHost.get('project/')
+  check('收藏 section appears first', [...new Set(sectionsOf(favProject))][1], '收藏')
+  check('the favorite row is marked', rowsOf(favProject).find(c => c.section === '收藏').favorite, true)
+  check('a plain row is not marked', rowsOf(favProject).find(c => c.label === 'Props')?.favorite, undefined)
+  check('favorite off', (await favPost({ ref: 'blender:object/Cube', label: 'Cube', payload: cubePayload })).body.favorite, false)
+  check('收藏 disappears when empty', sectionsOf(await favHost.get('project/')).includes('收藏'), false)
+
+  console.log('\n=== per project ===')
+  const projectHolder = { current: PROJECT }
+  const switching = makeHost(favFile, {}, projectHolder)
+  await switching.call('POST', '/used', { ref: 'blender:object/Cube', label: 'Cube', payload: cubePayload })
+  await switching.call('POST', '/favorite', { ref: 'blender:material/Material', label: 'Material', payload: payloadFor('blender:material/Material') })
+  const inScene = await switching.get('project/')
+  check('project A has its sections', [...new Set(sectionsOf(inScene))].slice(1, 2), ['收藏'])
+  projectHolder.current = { ...PROJECT, project: 'other.blend', path: 'C:/blender/other.blend' }
+  /* The host caches the project payload for 500 ms; a real project switch is slower. */
+  await new Promise(resolve => setTimeout(resolve, 600))
+  const inOther = await switching.get('project/')
+  check('project B starts empty', [...new Set(sectionsOf(inOther))].includes('收藏'), false)
+  check('project B has no history', sectionsOf(inOther).includes('最近使用'), false)
+
   console.log('\n=== persistence and clearing ===')
   const stored = JSON.parse(await readFile(usageFile, 'utf8'))
-  check('history written to disk', Object.keys(stored).sort(), ['blender:material/Material', 'blender:object/Cube'])
+  check('history written to disk', Object.keys(stored.projects['C:/blender/scene.blend'].usage).sort(), ['blender:material/Material', 'blender:object/Cube'])
   check('a new instance sees the history', sectionsOf(await makeHost(usageFile).get('project/')).includes('最常使用'), true)
   check('clear accepted', (await host.clear()).status, 200)
-  check('history emptied on disk', JSON.parse(await readFile(usageFile, 'utf8')), {})
+  check('history emptied on disk', JSON.parse(await readFile(usageFile, 'utf8')).projects['C:/blender/scene.blend'].usage, {})
   const after = await host.get('project/')
   check('sections gone after clearing', sectionsOf(after).includes('最近使用'), false)
 
@@ -180,4 +208,5 @@ try {
   if (failures > 0) process.exitCode = 1
 } finally {
   await rm(dir, { recursive: true, force: true })
+  await rm(favDir, { recursive: true, force: true }).catch(() => {})
 }
