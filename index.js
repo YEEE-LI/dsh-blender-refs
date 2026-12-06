@@ -138,18 +138,21 @@ function kindTag(ref) {
  * its reference, clipboard text and drill path; a corrupted entry is dropped
  * rather than failing the whole menu.
  * @param usage - `{ [ref]: { ref, label, payload, icon?, count, lastUsed } }`.
+ * @param limits - `{ recent, frequent }` row caps; 0 hides that section.
  * @returns `[recentRows, frequentRows]`.
  */
-function usageRows(usage) {
+function usageRows(usage, limits = {}) {
+  const recentLimit = Number.isInteger(limits.recent) && limits.recent >= 0 ? Math.min(limits.recent, 20) : USAGE_RECENT
+  const frequentLimit = Number.isInteger(limits.frequent) && limits.frequent >= 0 ? Math.min(limits.frequent, 20) : USAGE_FREQUENT
   const entries = Object.values(usage ?? {}).filter(entry => entry !== null && typeof entry === 'object'
     && typeof entry.ref === 'string' && typeof entry.label === 'string' && typeof entry.payload === 'string')
   if (entries.length === 0) return [[], []]
   const recent = [...entries]
     .sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0))
-    .slice(0, USAGE_RECENT)
+    .slice(0, recentLimit)
   const frequent = [...entries]
     .sort((a, b) => (b.count ?? 0) - (a.count ?? 0) || (b.lastUsed ?? 0) - (a.lastUsed ?? 0))
-    .slice(0, USAGE_FREQUENT)
+    .slice(0, frequentLimit)
   const describe = (entry, section, description) => {
     let decoded
     try {
@@ -202,6 +205,13 @@ export function apply(ctx, config = {}) {
     : 'blender'
   const toolName = `mcp__${serverName}__execute_blender_code`
   const port = Number.isInteger(config.port) && config.port > 0 ? config.port : DEFAULT_PORT
+  /* Display caps for the two usage sections; 0 hides one. */
+  const recentCount = Number.isInteger(config.recentCount) && config.recentCount >= 0
+    ? Math.min(config.recentCount, 20)
+    : USAGE_RECENT
+  const frequentCount = Number.isInteger(config.frequentCount) && config.frequentCount >= 0
+    ? Math.min(config.frequentCount, 20)
+    : USAGE_FREQUENT
   const cache = new Map()
   const usageFile = usagePath(config)
   let seq = 0
@@ -350,11 +360,7 @@ export function apply(ctx, config = {}) {
     const scope = resolveScope(raw)
     if (scope === null) {
       const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
-      const found = searchCandidates(data, raw)
-      if (raw !== '') return found
-      /* Root menu: the project stays first, then what this user reaches for. */
-      const [recent, frequent] = usageRows(await loadUsage())
-      return [...found, ...recent, ...frequent]
+      return searchCandidates(data, raw)
     }
     const kind = scope.kind
     const rest = scope.rest
@@ -367,7 +373,11 @@ export function apply(ctx, config = {}) {
     }
     if (kind === 'project') {
       const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
-      return projectScopeCandidates(data, rest.toLowerCase())
+      /* Usage lives inside the project level, and only while nothing is typed. */
+      const usage = rest === ''
+        ? usageRows(await loadUsage(), { recent: recentCount, frequent: frequentCount })
+        : [[], []]
+      return projectScopeCandidates(data, rest.toLowerCase(), [...usage[0], ...usage[1]])
     }
     if (kind === 'loose') {
       const data = await runCached('project', () => runPython(buildProjectPython(), undefined, LIST_DEADLINE_MS))
@@ -447,6 +457,19 @@ export function apply(ctx, config = {}) {
           return
         }
         await recordUsage({ ref: body.ref, label: body.label, payload: body.payload, icon: body.icon })
+        send(res, 200, { ok: true })
+        return
+      }
+      if (path === '/usage/clear') {
+        if (req.method !== 'POST') {
+          send(res, 405, { error: 'method not allowed' })
+          return
+        }
+        try {
+          await writeFile(usageFile, '{}\n', 'utf8')
+        } catch {
+          /* a read-only profile keeps whatever was there */
+        }
         send(res, 200, { ok: true })
         return
       }
@@ -935,12 +958,13 @@ function projectCandidates(data) {
 }
 
 /**
- * `project/` contents: top-level collections, loose objects, every material.
+ * `project/` contents: top-level collections, the usage sections, and folders.
  * @param data - the project payload.
  * @param filter - lowercased filter text.
+ * @param usage - usage rows to place right below the project row.
  * @returns menu candidates.
  */
-function projectScopeCandidates(data, filter) {
+function projectScopeCandidates(data, filter, usage = []) {
   const matches = value => filter.length === 0 || String(value).toLowerCase().includes(filter)
   const project = data?.project ?? '未命名.blend'
   const rows = [selfRow({
@@ -950,7 +974,7 @@ function projectScopeCandidates(data, filter) {
     icon: 'folder',
     ref: `blender:project/${project}`,
     clipboard: `@blender/project/${project}`,
-  })]
+  }), ...usage]
   for (const collection of data?.top ?? []) {
     if (!matches(collection)) continue
     rows.push(row({
@@ -999,6 +1023,16 @@ function projectScopeCandidates(data, filter) {
       ref: 'blender:materials',
       clipboard: '@blender/materials',
       drill: 'materials/',
+    }))
+  }
+  if (usage.length > 0) {
+    rows.push(row({
+      name: '清空最近/最常使用',
+      section: '设置',
+      description: '删除本机的使用记录 · 回车执行',
+      icon: 'file',
+      ref: 'blender:usage-clear',
+      clipboard: '@blender:usage-clear',
     }))
   }
   return rows

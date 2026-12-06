@@ -336,6 +336,15 @@ window.__ModuleLoader__.load({
             }
             const payload = parsePayload(raw)
             if (payload === undefined) return undefined
+            /* The clear row is an action, not a reference: run it, insert nothing. */
+            if (payload.ref === 'blender:usage-clear') {
+              try {
+                void fetch('/blender-refs/usage/clear', { method: 'POST' }).catch(() => {})
+              } catch {
+                /* ignore */
+              }
+              return undefined
+            }
             /* The offline row carries no reference: picking it only closes the menu. */
             if (payload.ref === 'blender:offline') return undefined
             /* A left click drills a drillable row; Enter selects it. A row that

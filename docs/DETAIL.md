@@ -39,22 +39,22 @@ cited. Unique names stay bare.
 
 ## 最近使用 / 最常使用
 
-The root menu also carries what this user reaches for. The host records every
-insert — not every drill — in `blender-refs-usage.json`. It lives in the calling
-profile when the host exposes `DSH_PROFILE_DIR`, otherwise in `~/.dsh/`; the
-`usageFile` config overrides the path. Up to 200 references are kept with a count
-and a timestamp. At `@` with no query it shows:
+Inside the **project** level — `@`, Tab, then below the 当前 row — the menu offers
+what this user reaches for. The host records every insert (not every drill) in
+`blender-refs-usage.json`: the calling profile when `DSH_PROFILE_DIR` is exposed,
+else `~/.dsh/`; `usageFile` overrides the path. Up to 200 references are kept,
+each with a count and a timestamp.
 
 | Section | Order | Rows |
 |---|---|---|
-| 最近使用 | most recent first | up to 6 |
-| 最常使用 | count first, then recency | up to 6 |
+| 最近使用 | most recent first | `recentCount`, default 6 |
+| 最常使用 | count first, then recency | `frequentCount`, default 6 |
 
-The project row stays first, and the two sections sit right below it. They are
-hidden once you type, and while Blender is unreachable the menu still degrades
-to the single connection row. A remembered row keeps its original payload, so a
-drillable collection stays drillable; a deleted or renamed target simply reports
-"not found" in the snapshot.
+Set a count to `0` to hide that section (the cap is 20). A 清空最近/最常使用 row at
+the end of the level deletes the history and disappears with it. A remembered row
+keeps its original payload, so a drillable collection stays drillable; a deleted
+or renamed target simply reports "not found" in the snapshot. The sections are
+hidden while a filter is typed.
 
 ## Several references in one message
 

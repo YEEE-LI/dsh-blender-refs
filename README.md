@@ -100,8 +100,9 @@ git clone https://github.com/YEEE-LI/dsh-blender-refs.git
 | `退格` | 回上一级 | 回上一级 |
 
 - 每一层的第一行是**「当前」**：点它就是引用整个集合 / 物体 / 材质，不再往下钻。
-- **最近使用 / 最常使用**：`@` 一打开，项目行下面就是这两组（各 6 条）。
+- **最近使用 / 最常使用**：在**项目**层里（`@` → Tab 进项目），当前行下面两组。
   记录存在 `~/.dsh/blender-refs-usage.json`（profile 可用 `usageFile` 覆盖），重启 DSH、换端口都不丢。
+  每组条数可配（`recentCount` / `frequentCount`，默认 6，0 = 隐藏），项目层末尾有「清空最近/最常使用」。
 - **节点组单独排在最上面**，显示组名而不是 `Group.001`；同名多实例用括号带出实例名。
   引用仍然指向该实例，快照里也会给出它所属的组。
 - 直接打字是**搜索**：`@cube` 跨集合、物体、材质一起匹配；项目行始终固定在第一位。
@@ -118,7 +119,9 @@ git clone https://github.com/YEEE-LI/dsh-blender-refs.git
   config:
     serverName: blender   # MCP 服务器名，默认 blender
     port: 9876            # Blender 插件监听端口，默认 9876
-    usageFile: ''         # 最近/最常使用的存储路径，默认 profile 目录下的 blender-refs-usage.json
+    usageFile: ''         # 最近/最常使用的存储路径，默认 ~/.dsh/blender-refs-usage.json
+    recentCount: 6        # 「最近使用」显示条数，0 = 隐藏
+    frequentCount: 6      # 「最常使用」显示条数，0 = 隐藏
 ```
 
 ## 排错
@@ -154,8 +157,7 @@ node scripts/preview-icons.mjs .tmp/icons-data.js .tmp/preview.html   # 生成�
 跑自检（只需 Node，不需要 Blender）：
 
 ```bash
-node tests/check-gestures.mjs    # 手势 → 下钻/选中，面包屑，清理
-node tests/check-icons.mjs       # 图标令牌 → 组件
+node tests/check-gestures.mjs    # 手势 → 下钻/选中，面包屑，清理node tests/check-icons.mjs       # 图标令牌 → 组件
 node tests/check-scopes.mjs      # 作用域解析 + 层内过滤 + 退格
 node tests/check-mentions.mjs    # 含 ) ] % 换行的名字的转义往返
 node tests/check-compositor.mjs  # 合成器两种形态（5.3 栈 / 5.0-5.2 单树）
