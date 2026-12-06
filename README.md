@@ -1,5 +1,7 @@
 # dsh-blender-refs
 
+> 当前版本 **1.0.0**（稳定）。
+
 在 DeepSeek Harness（DSH）的 `@` 菜单里加入 **Blender** 来源：按层级浏览当前打开的
 Blender 场景，引用物体、集合、材质、几何节点，发送时把一份只读快照注入模型上下文。
 
